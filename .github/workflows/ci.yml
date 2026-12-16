@@ -15,6 +15,10 @@ jobs:
       matrix:
         os: [macos-latest, ubuntu-latest]
         python: ["3.9", "3.13"]
+        exclude:
+          # 新版 Ubuntu runner 没有 Python 3.9；3.9 只对 macOS（系统自带版本）有意义
+          - os: ubuntu-latest
+            python: "3.9"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
