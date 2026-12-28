@@ -1,5 +1,5 @@
 'use strict';
-// etfpulse 本机界面：每 3 秒拉一次 /api/state，图表数据按需拉取。
+// etfpulse 界面：每 3 秒拉一次 /api/state，图表数据按需拉取。
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
@@ -12,7 +12,7 @@ const tone = v => v > 0 ? 'up' : v < 0 ? 'down' : '';
 const cash = v => !num(v) ? '—' : v >= 1e8 ? (v / 1e8).toFixed(2) + ' 亿' : (v / 1e4).toFixed(0) + ' 万';
 const hhmm = s => (s || '').slice(11, 16);
 
-let state = null, tab = 'index', selected = '', period = 'day', filter = 'all', eventDay = '';
+let state = null, tab = 'team', selected = '', period = 'day', filter = 'all', eventDay = '';
 let flags = {ma: true, macd: true, rsi: false, pen: false};
 let barsCache = {}, intradayCache = {}, openEvents = new Set(), lastSig = '';
 
@@ -29,13 +29,14 @@ function toast(msg) {
 
 // ---------------- 轮询与总渲染 ----------------
 async function poll() {
+  if (document.hidden) return;
   try {
     state = await api('/api/state');
   } catch (e) {
     $('#status').innerHTML = '<span class="err">未连接到本机程序，请确认 etfpulse 仍在运行</span>';
     return;
   }
-  const sig = JSON.stringify([state.updated, state.error, state.notify, state.indices, state.etfs, state.events.length, state.loading]);
+  const sig = JSON.stringify([state.updated, state.error, state.notify, state.indices, state.etfs, state.team, state.push, state.events.length, state.loading]);
   renderStatus();
   if (sig === lastSig) return;
   lastSig = sig;
@@ -47,6 +48,8 @@ function renderStatus() {
   html += s.updated ? '更新于 ' + esc(s.updated.slice(11)) : '正在加载…';
   if (s.loading) html += ' · 首次加载历史数据中';
   if (s.error) html += ' · <span class="err">' + esc(s.error) + '</span>';
+  if (s.push.feishu) html += s.push.error ? ' · <span class="err">飞书推送失败：' + esc(s.push.error) + '</span>' : ' · 飞书已配置';
+  $('.actions').hidden = !!s.readonly;
   $('#status').innerHTML = html;
   $('#notify').checked = !!s.notify;
   const n = s.events.filter(e => e.alert).length;
@@ -54,9 +57,31 @@ function renderStatus() {
 }
 function render() {
   if (!state) return;
+  if (tab === 'team') renderTeam();
   if (tab === 'index') { renderIndex(); if (selected) renderDetail(); }
   if (tab === 'etf') renderEtf();
   if (tab === 'events') renderEvents();
+}
+
+// ---------------- 国家队 ----------------
+const yi = (v, d = 1) => !num(v) ? '—' : (v > 0 ? '+' : v < 0 ? '−' : '') + (Math.abs(v) / 1e8).toFixed(d);
+function renderTeam() {
+  const t = state.team, days = t.days || [], last = days[0];
+  const box = (title, value, cls, sub) => '<div class="card"><span class="muted">' + title + '</span><b class="' + cls + '">' + value + '</b><span class="muted">' + sub + '</span></div>';
+  const way = t.total < t.levels[0] * 1e8 ? '未到提醒档位' : t.way > 0 ? '疑似买入' : t.way < 0 ? '疑似卖出' : '方向不明';
+  const next = t.levels.find(x => t.total < x * 1e8);
+  $('#teamNow').innerHTML =
+    box('今天盘中累计放量（疑似）', (t.total / 1e8).toFixed(1) + ' 亿', t.total < t.levels[0] * 1e8 ? '' : tone(t.way), way + (t.last ? ' · 截至 ' + esc(t.last) : '') + (next ? ' · 下一档 ' + next + ' 亿' : '')) +
+    box(last ? esc(last.date) + (last.complete ? ' 净申赎（已确认）' : ' 净申赎（未公布完）') : '净申赎（已确认）', last ? yi(last.net) + ' 亿' : '—', last ? tone(last.net) : '', last ? (last.net >= 0 ? '净申购，偏买入' : '净赎回，偏卖出') + (last.missing.length ? ' · 缺 ' + last.missing.length + ' 只' : '') : '等待交易所数据') +
+    box('近 3 个已确认交易日合计', num(t.trend) ? yi(t.trend) + ' 亿' : '—', tone(t.trend), '盘中方向的参照');
+  if (!days.length) { $('#teamTable').innerHTML = '<tbody><tr><td class="muted">正在下载份额数据…</td></tr></tbody>'; return; }
+  const cell = v => '<td class="' + (num(v) && Math.abs(v) >= 1e7 ? tone(v) : 'muted') + '">' + (num(v) ? yi(v) : '—') + '</td>';
+  const sum = c => days.reduce((a, d) => a + (d.funds[c] || 0), 0);
+  const rows = state.etfs.map(e => ({e: e, sum: sum(e.code)})).sort((a, b) => Math.abs(b.sum) - Math.abs(a.sum));
+  $('#teamTable').innerHTML = '<thead><tr><th>ETF</th><th>今天盘中放量</th>' + days.map(d => '<th>' + esc(d.date.slice(5)) + (d.complete ? '' : '*') + '</th>').join('') + '<th>合计</th></tr></thead><tbody>' +
+    '<tr class="total"><td>合计</td><td>' + (t.total / 1e8).toFixed(1) + '</td>' + days.map(d => cell(d.net)).join('') + cell(days.reduce((a, d) => a + d.net, 0)) + '</tr>' +
+    rows.map(r => '<tr><td>' + esc(r.e.name) + '<span class="code">' + esc(r.e.code) + '</span></td><td class="muted">' + (t.funds[r.e.code] ? (t.funds[r.e.code][0] / 1e8).toFixed(1) : '—') + '</td>' +
+      days.map(d => cell(d.funds[r.e.code])).join('') + cell(r.sum) + '</tr>').join('') + '</tbody>';
 }
 
 // ---------------- 指数表 ----------------
@@ -130,7 +155,7 @@ async function renderEvents() {
     const open = openEvents.has(id);
     return '<li class="' + (e.alert ? 'alert' : '') + '"><div class="row" data-id="' + esc(id) + '" role="button" tabindex="0" aria-expanded="' + open + '">' +
       '<span class="t">' + esc(e.time.slice(11, 19)) + '</span><span>' + esc(e.name) + '</span>' +
-      '<span class="k ' + (e.side === '偏买' ? 'up' : e.side === '偏卖' ? 'down' : '') + '">' + esc(e.kind) + (e.side ? ' · ' + esc(e.side) : '') + '</span>' +
+      '<span class="k ' + (/买/.test(e.side) ? 'up' : /卖/.test(e.side) ? 'down' : '') + '">' + esc(e.kind) + (e.side && e.group !== 'team' ? ' · ' + esc(e.side) : '') + '</span>' +
       (e.alert ? '<span class="tag" style="color:var(--up)">重点</span>' : '') + (e.review ? '<span class="tag">复盘</span>' : '') +
       '<span class="amt">' + (e.amount ? cash(e.amount) : esc(e.detail.split('，')[0])) + '</span></div>' +
       (open ? '<pre>' + esc(e.detail) + '</pre>' : '') + '</li>';
@@ -402,12 +427,13 @@ $('#refresh').addEventListener('click', async () => {
   try { await api('/api/refresh', {}); barsCache = {}; toast('已请求刷新'); setTimeout(poll, 1200); } catch (e) { toast('刷新失败'); }
 });
 $('#notify').addEventListener('change', async e => {
-  try { await api('/api/notify', {on: e.target.checked}); toast(e.target.checked ? '已开启系统通知' : '已关闭系统通知'); } catch (err) { toast('设置失败'); }
+  try { await api('/api/notify', {on: e.target.checked}); toast(e.target.checked ? '已开启提醒' : '已关闭提醒'); } catch (err) { toast('设置失败'); }
 });
 $('#test').addEventListener('click', async () => {
-  try { const r = await api('/api/test-notify', {}); toast(r.ok ? '已发送测试通知，如果没看到请检查系统通知权限' : '本机不支持系统通知'); } catch (e) { toast('发送失败'); }
+  try { const r = await api('/api/test-notify', {}); toast(r.ok ? '已发送测试通知，如果没看到请检查通知权限' : '发送失败，请检查推送配置'); } catch (e) { toast('发送失败'); }
 });
 
 poll();
 setInterval(poll, 3000);
+document.addEventListener('visibilitychange', poll);
 setInterval(() => { if (tab === 'index' && selected && period === 'minute' && !document.hidden) renderDetail(); }, 15000);

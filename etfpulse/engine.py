@@ -1,10 +1,14 @@
 """调度：每秒检查一次，到点的任务交给线程池。
 
 任务与频率：
-- 报价：盘中 10 秒；其余时间 90 秒。
+- 报价：盘中 10 秒；其余时间 30 分钟。
 - 指数日线：每小时；15:05 之后每 20 分钟，直到当天日线入库。
 - ETF 分钟线：盘中每分钟第 14 秒（上一根线已走完）；开盘、午后和首次启动时重建基准。
 - ETF 成交明细：盘中每 45 秒。
+- ETF 份额：缺最近交易日的数据时，晚上每 10 分钟查一次，其余时间 30 分钟；不缺就不联网。
+
+省电模式（low_power）：报价 20 秒；ETF 分钟线每 5 分钟；不抓成交明细。
+工作日开盘后报价仍停在以前的日期，视为休市，按非交易时段的频率运行。
 """
 from __future__ import annotations
 
@@ -17,7 +21,8 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Dict, List, Optional
 
 from . import config as C
-from . import daily, flow, intraday, notify, prints, quotes
+from . import daily, flow, intraday, notify, prints, quotes, team
+from .feishu import Feishu
 from .index_signals import IndexTracker, close_to
 from .levels import Series
 
@@ -25,23 +30,28 @@ MAX_EVENTS = 3000
 
 
 class Engine:
-    def __init__(self, folder: str, notifier: Callable[[List[dict]], None] = notify.batch):
+    def __init__(self, folder: str, notifier: Callable[[List[dict]], None] = notify.batch,
+                 low_power: bool = False, feishu: Optional[Feishu] = None):
         self.folder = folder
         os.makedirs(folder, exist_ok=True)
-        self.notifier = notifier
+        self.feishu = feishu
+        self.notifier = feishu.batch if feishu else notifier
+        self.low_power = low_power
         self.lock = threading.RLock()
         self.pool = ThreadPoolExecutor(8, thread_name_prefix="etfpulse")
         self.jobs = ThreadPoolExecutor(4, thread_name_prefix="etfpulse-job")
         self.daily = daily.DailyStore(folder)
         self.tracker = IndexTracker(folder)
         self.flow = flow.MinuteFlow(folder)
+        self.shares = team.Shares(folder)
         self.books: Dict[str, prints.Book] = {}
         self.histories: Dict[str, Series] = {}
         self.quotes: Dict[str, quotes.Quote] = {}
         self.charts: Dict[str, dict] = {}
-        self.busy = [False] * 4
-        self.due = [0.0] * 4
+        self.busy = [False] * 5
+        self.due = [0.0] * 5
         self.phase = ""
+        self.closed: Optional[dt.date] = None  # 休市的工作日
         self.daily_kind = ""
         self.flow_day = ""
         self.error = ""
@@ -102,7 +112,7 @@ class Engine:
                 self.tick()
             except Exception as e:  # 调度本身不能停
                 self.error = "正在重试数据更新（%s）" % e
-            self._stop.wait(1)
+            self._stop.wait(5 if self.phase == "rest" else 1)
 
     def refresh(self) -> None:
         self.due[0] = 0
@@ -117,6 +127,9 @@ class Engine:
                 self.since = C.now()
             if persist:
                 self._save_json("settings.json", self.settings)
+
+    def test_notify(self) -> bool:
+        return self.feishu.test() if self.feishu else notify.test()
 
     def _run(self, slot: int, job: Callable[[], None]) -> None:
         if self.busy[slot]:
@@ -135,10 +148,13 @@ class Engine:
                 self.busy[slot] = False
         self.jobs.submit(wrap)
 
+    def _live(self, now: dt.datetime) -> bool:
+        return C.active(now) and self.closed != now.date()
+
     def tick(self) -> None:
         now = C.now()
         t = time.time()
-        live = C.active(now)
+        live = self._live(now)
         phase = ("am" if now.hour < 12 else "pm") if live else "rest"
         if phase != self.phase:
             self.phase = phase
@@ -148,7 +164,7 @@ class Engine:
             self.daily_kind = kind
             self.due[1] = 0
         if t >= self.due[0] and not self.busy[0]:
-            self.due[0] = t + (10 if live else 90)
+            self.due[0] = t + ((20 if self.low_power else 10) if live else 1800)
             self._run(0, self._quotes)
         if t >= self.due[1] and not self.busy[1]:
             self.due[1] = t + (1200 if kind.endswith("post") else 3600)
@@ -159,9 +175,23 @@ class Engine:
             if history:
                 self.flow_day = now.date().isoformat() + phase
             self._run(2, lambda: self._minutes(history))
-        if live and t >= self.due[3] and not self.busy[3]:
+        if live and not self.low_power and t >= self.due[3] and not self.busy[3]:
             self.due[3] = t + 45
             self._run(3, self._prints)
+        if t >= self.due[4] and not self.busy[4]:
+            self.due[4] = t + (600 if now.hour >= 20 or now.hour < 2 else 1800)
+            self._run(4, self._shares)
+
+    def _minute_wait(self, now: dt.datetime) -> int:
+        """省电模式：到下一根 5 分钟线走完（第 15 秒）还有几秒。这一根还没抓到时，下一分钟就再试。"""
+        wait = (14 - now.second) % 60 + 1
+        done = max([f.data.last_five for f in self.flow.funds.values() if f.data is not None], default=0)
+        if done < C.sec(now) // 300 * 5:
+            return wait
+        s = C.sec(now) + wait
+        while s // 60 % 5:
+            s += 60
+        return s - C.sec(now)
 
     # ---------- 任务 ----------
 
@@ -196,9 +226,16 @@ class Engine:
                 fresh = sum(1 for c in codes if c in snap)
                 got = bool(snap)
         total = len(codes)
-        self.error = "" if fresh >= total else ("未获取到有效报价，请检查网络" if fresh == 0 else "部分报价缺失，正在重试")
+        if live and now.time() >= dt.time(9, 35) and len(snap) * 2 > total:
+            self.closed = now.date() if all(q.time.date() < now.date() for q in snap.values()) else None
+        if self.closed == now.date():
+            self.error = "今日休市"
+        else:
+            self.error = "" if fresh >= total else ("未获取到有效报价，请检查网络" if fresh == 0 else "部分报价缺失，正在重试")
         if got:
             self.updated = C.stamp(now)
+        elif not live:
+            self.due[0] = min(self.due[0], time.time() + 120)
         self._accept(events, "index")
 
     def _daily(self) -> None:
@@ -250,7 +287,42 @@ class Engine:
             start = 571 if (history or reloaded) else s_now // 60 - 13
             sig = flow.detect_minutes(self.flow.ready(), start, s_now // 60)
             events = flow.record(now.date(), self.flow.last_seen, self.flow.start, sig, history, now)
+            today = now.date().isoformat()
+            reached = max([e["level"] for e in self.events if e.get("level") and e["time"].startswith(today)], default=0)
+            alarm = team.surge_event(team.surge(self.flow.ready()), self._trend(today), reached, now)
+            if self.low_power and self._live(now):
+                self.due[2] = time.time() + self._minute_wait(C.now())
         self._accept(events, "etf")
+        self._accept([alarm] if alarm else [], "team")
+
+    def _calendar(self) -> List[str]:
+        """最近的交易日（来自上证指数日线，天然不含节假日）。"""
+        s = self.histories.get("000001")
+        return [r[0] for r in s.rows[-team.KEEP_DAYS:]] if s is not None else []
+
+    def _trend(self, today: str) -> Optional[float]:
+        return team.trend(self.shares.days(self._calendar()), today)
+
+    def _shares(self) -> None:
+        with self.lock:
+            days = self._calendar()
+        if not days:
+            self.due[4] = time.time() + 60
+            return
+        if not any(self.shares.lacks(d, C.ETF_CODES) for d in days):
+            return
+        self.shares.refresh(days)
+        with self.lock:
+            table = self.shares.days(days)
+            if self.shares.lacks(days[-1], team.SH) or not table or table[0]["date"] != days[-1]:
+                return
+            stage = "%s/%d" % (days[-1], 2 if table[0]["complete"] else 1)
+            if self.shares.reported >= stage:
+                return
+            self.shares.reported = stage
+            self.shares.save()
+            event = team.confirm_event(table[0], table, C.now())
+        self._accept([event], "team")
 
     def _prints(self) -> None:
         now = C.now()
@@ -308,7 +380,7 @@ class Engine:
                     continue
                 self.known.add(self._key(e))
                 e["group"] = group
-                e["name"] = "多只 ETF" if e["code"] == "组合" else C.name(e["code"])
+                e["name"] = "多只 ETF" if e["code"] == "组合" else "宽基 ETF" if e["code"] == "国家队" else C.name(e["code"])
                 e.setdefault("side", "")
                 try:
                     t = C.parse_stamp(e["time"])
@@ -376,10 +448,16 @@ class Engine:
                     row["tickTime"] = C.hm(book.last) + ":%02d" % (book.last % 60)
                 etfs.append(row)
             today = now.date().isoformat()
+            s = team.surge(self.flow.ready()) if self.flow.date == now.date() else team.Surge(0.0, 0.0, 0, {})
+            trend = self._trend(today)
             loading = not self.updated or sum(1 for c in C.INDEX_CODES if c in self.histories) == 0
             return {"now": C.stamp(now), "updated": self.updated, "active": C.active(now),
                     "notify": bool(self.settings.get("notify")), "loading": loading, "error": self.error,
                     "indices": idx, "etfs": etfs,
+                    "push": {"feishu": self.feishu is not None, "error": self.feishu.error if self.feishu else ""},
+                    "team": {"total": s.total, "signed": s.signed, "way": team.direction(s.signed, trend),
+                             "last": C.hm(s.last * 60) if s.last else "", "funds": s.funds, "trend": trend,
+                             "levels": team.LEVELS, "days": self.shares.days(self._calendar())},
                     "events": [e for e in self.events if str(e.get("time", "")).startswith(today)],
                     "history": sorted({str(e.get("time", ""))[:10] for e in self.events}, reverse=True)[:30]}
 

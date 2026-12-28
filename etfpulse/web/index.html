@@ -3,32 +3,39 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>etfpulse · 宽基指数与 ETF 异动</title>
+<title>etfpulse · 国家队动向与 ETF 异动</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header class="top">
   <div class="brand">
     <h1>etfpulse</h1>
-    <span class="sub">宽基指数与 ETF 盘中异动</span>
+    <span class="sub">国家队动向与宽基 ETF 盘中异动</span>
   </div>
   <div class="status" id="status" role="status" aria-live="polite">连接中…</div>
   <div class="actions">
     <button type="button" id="refresh">刷新</button>
-    <label class="switch"><input type="checkbox" id="notify"> 系统通知</label>
+    <label class="switch"><input type="checkbox" id="notify"> 提醒</label>
     <button type="button" id="test" class="ghost">测试通知</button>
   </div>
 </header>
 
 <nav class="tabs" role="tablist">
-  <button type="button" role="tab" data-tab="index" aria-selected="true">指数</button>
+  <button type="button" role="tab" data-tab="team" aria-selected="true">国家队</button>
+  <button type="button" role="tab" data-tab="index" aria-selected="false">指数</button>
   <button type="button" role="tab" data-tab="etf" aria-selected="false">ETF</button>
   <button type="button" role="tab" data-tab="events" aria-selected="false">异动 <span id="count" class="pill"></span></button>
   <button type="button" role="tab" data-tab="help" aria-selected="false">说明</button>
 </nav>
 
 <main>
-  <section id="tab-index" class="panel">
+  <section id="tab-team" class="panel">
+    <div id="teamNow" class="cards"></div>
+    <h2 class="sec">已确认：交易所公布的份额变化（亿元，正为净申购）</h2>
+    <div class="tablewrap"><table class="grid" id="teamTable"></table></div>
+    <p class="note">净申赎 = 当日份额变化 × 收盘价。份额是交易所的清算数据，当晚起陆续公布；交易所不披露申购人，这里是全市场净申赎，用来推断国家队动向，不等于国家队一家的买卖。“盘中放量”是当天所有 5 分钟放量的成交额合计。</p>
+  </section>
+  <section id="tab-index" class="panel" hidden>
     <div id="detail" class="detail" hidden></div>
     <div class="tablewrap"><table class="grid" id="indexTable"></table></div>
   </section>
@@ -41,6 +48,7 @@
       <div class="seg" id="eventFilter">
         <button type="button" data-f="all" class="on">全部</button>
         <button type="button" data-f="alert">只看重点</button>
+        <button type="button" data-f="team">国家队</button>
         <button type="button" data-f="index">指数</button>
         <button type="button" data-f="etf">ETF</button>
         <button type="button" data-f="live">不含复盘</button>
@@ -51,6 +59,12 @@
   </section>
   <section id="tab-help" class="panel prose" hidden>
     <h2>信号怎么来的</h2>
+    <h3>国家队</h3>
+    <p>没有公开渠道实时披露国家队的买卖，这里给两级证据：</p>
+    <ul>
+      <li><strong>盘中（疑似）</strong>：把 22 只 ETF 当天所有“5 分钟放量”（倍数 ≥ 2.5 且 ≥ 3000 万）的成交额累加，越过 100 / 200 / 400 / 800 亿元时各提醒一次。放量时的涨跌方向与最近 3 个已确认交易日的净申赎方向一致，才写“疑似买入 / 疑似卖出”，否则写“大额异动 · 方向不明”。</li>
+      <li><strong>收盘后（确认）</strong>：两家交易所公布当日份额后，提醒全部 ETF 的净申购 / 净赎回金额。</li>
+    </ul>
     <h3>指数</h3>
     <p>每个指数用最近 61 根日线算出<strong>支撑区</strong>和<strong>压力区</strong>：均线、近期高低点、局部高低点和未回补缺口作为候选价位，离现价越近、越多条线汇聚的价位得分越高。盘中现价越过区间时提示“上破压力 / 跌破支撑”，曾越过又回来时提示“曾上破后回落 / 曾跌破后收回”；前一天放量突破或破位的区间，第二天继续观察回踩和反抽。MA20、MA60 的穿越需要连续两次报价确认。同一信号每天只发一次。</p>
     <h3>ETF</h3>
@@ -62,7 +76,7 @@
       <li><strong>固定节奏</strong>：同方向连续 4 段成交间隔都在 9–60 秒且几乎相等。</li>
     </ul>
     <h3>使用须知</h3>
-    <p>只有盘中实时触发的<strong>重点</strong>信号会弹系统通知；启动前或断线期间补抓到的信号标为“复盘”，只记录不提醒。数据来自新浪财经、腾讯行情、中证指数等公开接口，可能延迟、限流或中断。成交明细的买卖方向是行情站推断的，一段可能合并多笔成交，无法辨认账户；成交额不等于净流入。本工具仅供行情观察，不构成投资建议。</p>
+    <p>只有盘中实时触发的<strong>重点</strong>信号会弹系统通知；配置了飞书后改为推送到飞书，且只推“国家队”。启动前或断线期间补抓到的信号标为“复盘”，只记录不提醒。数据来自新浪财经、腾讯行情、中证指数等公开接口，可能延迟、限流或中断。成交明细的买卖方向是行情站推断的，一段可能合并多笔成交，无法辨认账户；成交额不等于净流入。本工具仅供行情观察，不构成投资建议。</p>
   </section>
 </main>
 <footer class="foot">数据：新浪财经 · 腾讯行情 · 中证指数｜仅供行情观察，不构成投资建议</footer>

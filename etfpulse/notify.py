@@ -30,6 +30,10 @@ def send(title: str, body: str, subtitle: str = "") -> bool:
     return False
 
 
+def test() -> bool:
+    return send("etfpulse 测试通知", "看到这条，说明盘中异动提醒可以正常弹出。")
+
+
 def batch(events: List[dict]) -> None:
     """把一批新的重点信号合并成一条通知（最多列 5 条）。"""
     if not events:
