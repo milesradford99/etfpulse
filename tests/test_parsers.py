@@ -1,10 +1,13 @@
 """用真实接口返回（截短）检验各数据源的解析。"""
 import datetime as dt
+import tempfile
 import unittest
+from unittest import mock
 
 from etfpulse import daily, flow, intraday, prints, quotes
+from etfpulse.levels import Series
 
-from helpers import fixture
+from helpers import daily_rows, fixture
 
 NOW = dt.datetime(2026, 12, 16, 12, 6)
 
@@ -66,6 +69,34 @@ class DailyParsers(unittest.TestCase):
     def test_end_date(self):
         self.assertEqual(daily.last_complete_day(dt.datetime(2026, 12, 16, 10, 0)), dt.date(2026, 12, 15))
         self.assertEqual(daily.last_complete_day(dt.datetime(2026, 12, 16, 15, 6)), dt.date(2026, 12, 16))
+        # 周一盘前/盘中取上周五，周末也取周五
+        friday = dt.date(2026, 12, 18)
+        self.assertEqual(daily.last_complete_day(dt.datetime(2026, 12, 21, 10, 0)), friday)
+        self.assertEqual(daily.last_complete_day(dt.datetime(2026, 12, 21, 15, 6)), dt.date(2026, 12, 21))
+        self.assertEqual(daily.last_complete_day(dt.datetime(2026, 12, 19, 10, 0)), friday)
+        self.assertEqual(daily.last_complete_day(dt.datetime(2026, 12, 20, 10, 0)), friday)
+
+
+class DailyStoreTest(unittest.TestCase):
+    def test_monday_refresh_caches_friday_daily(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        store = daily.DailyStore(folder.name)
+        series = Series(daily_rows(130, 100, 0, end=dt.date(2026, 12, 18)), "测试")
+        calls = []
+
+        def fake_fetch(code, source, end):
+            calls.append((code, source, end))
+            return series
+
+        with mock.patch.object(daily, "fetch", fake_fetch):
+            first = store.refresh("000300", None, dt.datetime(2026, 12, 21, 10, 0))
+            self.assertIsNotNone(first)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][2], dt.date(2026, 12, 18))
+            again = store.refresh("000300", first, dt.datetime(2026, 12, 21, 11, 0))
+            self.assertIsNone(again)
+            self.assertEqual(len(calls), 1)  # 周一不再重复抓全量日线
 
 
 class MinuteParsers(unittest.TestCase):

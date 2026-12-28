@@ -128,6 +128,91 @@ class AcceptanceTest(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.assertTrue(any(e["alert"] for e in self.e.events))  # 仍然记为重点，只是不弹通知
 
+    def test_no_notify_does_not_persist(self):
+        self.e.set_notify(False, persist=False)
+        self.assertFalse(self.e.view()["notify"])
+        again = engine_mod.Engine(self.dir.name, notifier=lambda ev: None)
+        self.addCleanup(again.stop)
+        self.assertTrue(again.settings["notify"])
+        self.assertTrue(again.view()["notify"])
+        again.set_notify(False)
+        third = engine_mod.Engine(self.dir.name, notifier=lambda ev: None)
+        self.addCleanup(third.stop)
+        self.assertFalse(third.view()["notify"])
+
+    def test_prints_work_on_next_day(self):
+        self.clock = dt.datetime(2026, 12, 16, 10, 3, 30)
+        s = C.sec(self.clock)
+        day1 = [Print(s - 40 + i * 20, 4.0, 10000, 4e6, "B") for i in range(3)]
+        with mock.patch.object(engine_mod.prints, "recent_prints",
+                               lambda code, book, now: day1 if code == "510300" else []):
+            self.e._prints()
+        self.assertEqual(len(self.e.events), 1)
+        self.clock = dt.datetime(2026, 12, 17, 10, 3, 30)
+        day2 = [Print(s - 40 + i * 20, 4.0, 10000, 4e6, "B") for i in range(3)]
+        with mock.patch.object(engine_mod.prints, "recent_prints",
+                               lambda code, book, now: day2 if code == "510300" else []):
+            self.e._prints()
+        self.assertEqual(len(self.e.events), 2)
+        self.assertEqual(self.e.events[0]["time"][:10], "2026-12-17")
+        self.assertEqual(self.e.events[0]["kind"], "重复规模")
+
+    def test_quotes_error_and_updated_when_snapshot_fails(self):
+        self.clock = dt.datetime(2026, 12, 16, 10, 0, 30)
+        t = self.clock - dt.timedelta(seconds=2)
+        full = {c: Quote(c, "测试", t, 100.0, 100.0, 100.0, 100.0, 100.0)
+                for c in C.INDEX_CODES + C.ETF_CODES}
+        with mock.patch.object(engine_mod.quotes, "snapshot", lambda pool: full):
+            self.e._quotes()
+        self.assertEqual(self.e.error, "")
+        self.assertEqual(self.e.updated, "2026-12-16 10:00:30")
+        self.clock = dt.datetime(2026, 12, 16, 10, 1, 30)
+        with mock.patch.object(engine_mod.quotes, "snapshot", lambda pool: {}):
+            self.e._quotes()
+        self.assertEqual(self.e.error, "未获取到有效报价，请检查网络")
+        self.assertEqual(self.e.updated, "2026-12-16 10:00:30")
+        self.clock = dt.datetime(2026, 12, 16, 10, 2, 30)
+        one = {"000300": Quote("000300", "测试", self.clock - dt.timedelta(seconds=2),
+                               100.0, 100.0, 100.0, 100.0, 100.0)}
+        with mock.patch.object(engine_mod.quotes, "snapshot", lambda pool: one):
+            self.e._quotes()
+        self.assertEqual(self.e.error, "部分报价缺失，正在重试")
+        self.assertEqual(self.e.updated, "2026-12-16 10:02:30")
+
+
+class CliTest(unittest.TestCase):
+    def test_no_notify_flag_is_temporary(self):
+        from etfpulse import cli
+        calls = []
+
+        class FakeEngine:
+            def __init__(self, folder):
+                self.folder = folder
+
+            def set_notify(self, on, persist=True):
+                calls.append((on, persist))
+
+            def start(self):
+                pass
+
+            def stop(self):
+                pass
+
+        class FakeServer:
+            server_address = ("127.0.0.1", 8765)
+
+            def serve_forever(self, poll_interval=0.5):
+                pass
+
+            def server_close(self):
+                pass
+
+        with mock.patch.object(engine_mod, "Engine", FakeEngine), \
+                mock.patch("etfpulse.server.serve", lambda engine, port: FakeServer()):
+            rc = cli.main(["--no-notify", "--no-browser", "--port", "0", "--data-dir", "/tmp/x"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls, [(False, False)])
+
 
 if __name__ == "__main__":
     unittest.main()

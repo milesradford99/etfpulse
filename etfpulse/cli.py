@@ -36,7 +36,7 @@ def main(argv=None) -> int:
 
     engine = Engine(args.data_dir)
     if args.no_notify:
-        engine.set_notify(False)
+        engine.set_notify(False, persist=False)
     try:
         httpd = serve(engine, args.port)
     except OSError as e:

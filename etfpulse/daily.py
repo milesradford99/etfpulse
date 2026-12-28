@@ -13,11 +13,14 @@ from .quotes import valid_ohlc
 
 
 def last_complete_day(now: dt.datetime) -> dt.date:
-    """最近一个已收盘的日期（15:05 之前的当天不算）。"""
+    """最近一个已收盘的交易日（15:05 之前的当天不算，周末顺延到周五）。"""
     d = now.date()
     if now.weekday() < 5 and now.time() >= dt.time(15, 5):
         return d
-    return d - dt.timedelta(days=1)
+    d -= dt.timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= dt.timedelta(days=1)
+    return d
 
 
 def _build(rows: List[list], end: dt.date, source: str) -> Series:

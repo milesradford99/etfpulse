@@ -73,6 +73,24 @@ class RecentPrintsTest(unittest.TestCase):
         self.assertLess(rows[0].time, pages[1][0][1])  # 包含上一页的明细
 
 
+class BookTest(unittest.TestCase):
+    def test_roll_resets_previous_day(self):
+        book = prints.Book()
+        book.roll(20261216)
+        book.last = 36000
+        book.page = 3
+        book.checked = 36000
+        book.starts = [1, 2]
+        book.tail = [Print(T, 4.0, 5000, 2e6, "B")]
+        book.previous = list(book.tail)
+        book.recent = list(book.tail)
+        book.roll(20261216)
+        self.assertEqual(book.last, 36000)  # 同一天不清空
+        book.roll(20261217)
+        self.assertEqual((book.date, book.last, book.page, book.checked), (20261217, 0, -1, -1))
+        self.assertEqual((book.starts, book.tail, book.previous, book.recent), (None, [], [], []))
+
+
 def _hms(t):
     return "%02d:%02d:%02d" % (t // 3600, t // 60 % 60, t % 60)
 

@@ -110,12 +110,13 @@ class Engine:
         for c in self.charts.values():
             c["check"] = 0
 
-    def set_notify(self, on: bool) -> None:
+    def set_notify(self, on: bool, persist: bool = True) -> None:
         with self.lock:
             self.settings["notify"] = bool(on)
             if on:
                 self.since = C.now()
-            self._save_json("settings.json", self.settings)
+            if persist:
+                self._save_json("settings.json", self.settings)
 
     def _run(self, slot: int, job: Callable[[], None]) -> None:
         if self.busy[slot]:
@@ -167,7 +168,7 @@ class Engine:
     def _quotes(self) -> None:
         snap = quotes.snapshot(self.pool)
         now = C.now()
-        fresh = 0
+        live = C.active(now)
         events: List[dict] = []
         with self.lock:
             for code, q in snap.items():
@@ -186,10 +187,18 @@ class Engine:
                     events += found
             if events:
                 self.tracker.save()
-            fresh = len(self.quotes)
-        total = len(C.INDEX_CODES) + len(C.ETF_CODES)
+            codes = C.INDEX_CODES + C.ETF_CODES
+            if live:
+                # 盘中只认 30 秒内的报价；断线后留存的旧报价不算有效
+                fresh = sum(1 for c in codes if self.quotes.get(c) is not None and C.recent(self.quotes[c].time, now))
+                got = any(C.recent(q.time, now) for q in snap.values())
+            else:
+                fresh = sum(1 for c in codes if c in snap)
+                got = bool(snap)
+        total = len(codes)
         self.error = "" if fresh >= total else ("未获取到有效报价，请检查网络" if fresh == 0 else "部分报价缺失，正在重试")
-        self.updated = C.stamp(now)
+        if got:
+            self.updated = C.stamp(now)
         self._accept(events, "index")
 
     def _daily(self) -> None:
@@ -251,6 +260,7 @@ class Engine:
 
         def one(code: str):
             book = self.books.setdefault(code, prints.Book())
+            book.roll(C.date_int(now.date()))
             try:
                 rows = prints.recent_prints(code, book, now)
             except Exception:
@@ -362,7 +372,7 @@ class Engine:
                     row.update(flow.score(self.flow.date, f.data, 1, now))
                     row.update(flow.score(self.flow.date, f.data, 5, now))
                 book = self.books.get(code)
-                if book and book.last:
+                if book and book.last and book.date == C.date_int(now.date()):
                     row["tickTime"] = C.hm(book.last) + ":%02d" % (book.last % 60)
                 etfs.append(row)
             today = now.date().isoformat()
