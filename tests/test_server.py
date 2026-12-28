@@ -2,7 +2,9 @@ import http.client
 import json
 import threading
 import unittest
+from unittest import mock
 
+from etfpulse import server
 from etfpulse.server import serve
 
 
@@ -81,11 +83,13 @@ class ServerTest(unittest.TestCase):
         self.assertIs(self.engine.notify, False)
 
     def test_public_host_is_readonly(self):
-        httpd = serve(self.engine, 0, "127.0.0.2")
+        # macOS 默认只有 127.0.0.1 这一个回环地址，所以改名单来模拟“对外监听”，不真的对外开端口
+        with mock.patch.object(server, "LOCAL", ()):
+            httpd = serve(self.engine, 0)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
-        c = http.client.HTTPConnection("127.0.0.2", httpd.server_address[1], timeout=5)
+        c = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=5)
         self.addCleanup(c.close)
         c.request("GET", "/api/state", headers={"Host": "etf.lan"})
         r = c.getresponse()
