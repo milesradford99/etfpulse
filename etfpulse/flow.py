@@ -20,6 +20,10 @@ from . import config as C
 from . import net
 
 MINUTES = range(571, 901)
+# 新浪分钟线的 datalen 是线的根数，且上限为 1970（再大接口返回 null）。
+# 5 分钟线每天 48 根，1970 根覆盖 41 天；1 分钟线每天 240 根，一次最多约 8 天，
+# 不足 20 天的部分靠 Samples 本机缓存逐日累积。
+HISTORY_BARS = 1970
 Bars = Dict[int, "Bar"]          # 分钟编号 -> Bar
 Volumes = Dict[int, float]       # 分钟编号 -> 成交量（基准只需要量）
 
@@ -193,7 +197,9 @@ class Samples:
         self.asof = today
 
     def day_data(self) -> Optional[DayData]:
-        if len(self.one) < 5 or len(self.five) < 5 or max(self.one) != max(self.five):
+        # 1 分钟与 5 分钟样本按各自的日期集合计算：某天 1 分钟线校验失败时
+        # 只缺这一天的 1 分钟样本，不应让整只 ETF 当天都没有基准。
+        if len(self.one) < 5 or len(self.five) < 5:
             return None
         return DayData(stats([self.one[d] for d in sorted(self.one)], 1),
                        stats([self.five[d] for d in sorted(self.five)], 5))
@@ -351,8 +357,8 @@ class MinuteFlow:
                 five = fetch_minutes(code, 5, 51, now).get(today)
                 data.merge(one, five)
             return data
-        five = fetch_minutes(code, 5, 1970, now)
-        one = fetch_minutes(code, 1, 1970, now)
+        five = fetch_minutes(code, 5, HISTORY_BARS, now)
+        one = fetch_minutes(code, 1, HISTORY_BARS, now)
         samples.update(one, five, today)
         data = samples.day_data()
         if data is not None:

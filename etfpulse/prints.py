@@ -90,9 +90,18 @@ class Book:
     previous: List[Print] = field(default_factory=list)
     recent: List[Print] = field(default_factory=list)
     last: int = 0  # 已经检测过的最新一段
+    date: int = 0  # 进度所属的交易日
 
     def reset(self) -> None:
         self.starts, self.page, self.previous, self.tail = None, -1, [], []
+
+    def roll(self, date: int) -> None:
+        """换到新的交易日时清空全部进度，避免沿用前一天的页码和检测位置。"""
+        if self.date == date:
+            return
+        self.date = date
+        self.reset()
+        self.checked, self.recent, self.last = -1, [], 0
 
 
 def recent_prints(code: str, book: Book, now: dt.datetime, get: Fetch = _http) -> List[Print]:
@@ -100,6 +109,7 @@ def recent_prints(code: str, book: Book, now: dt.datetime, get: Fetch = _http) -
     sym = C.symbol(code)
     base = "https://stock.gtimg.cn/data/index.php?appn=detail&action="
     date = C.date_int(now.date())
+    book.roll(date)
     s_now = C.sec(now)
 
     def directory() -> List[int]:
