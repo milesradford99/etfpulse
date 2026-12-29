@@ -12,6 +12,7 @@ import urllib.request
 HOSTS = {
     "hq.sinajs.cn", "quotes.sina.cn", "qt.gtimg.cn", "web.ifzq.gtimg.cn",
     "stock.gtimg.cn", "www.csindex.com.cn", "query.sse.com.cn", "www.szse.cn",
+    "np-anotice-stock.eastmoney.com", "datacenter-web.eastmoney.com",
 }
 PUSH_HOSTS = {"open.feishu.cn", "open.larksuite.com"}
 SINA_REF = "https://finance.sina.com.cn/"
