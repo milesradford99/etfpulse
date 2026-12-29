@@ -120,13 +120,14 @@ class Auction:
         if self.books:
             fields += [["撮合前未匹配买单", C.cash(sum(b.buy for b in self.books.values()))],
                        ["撮合前未匹配卖单", C.cash(sum(b.sell for b in self.books.values()))]]
-        rows = []
+        rows, lines = [], []
         for c in sorted(codes, key=lambda x: -self.done[x].amount)[:6]:
             q, past = self.done[c], [d[c] for d in self.history.values() if c in d]
             ratio = "　%.1f 倍" % (q.amount / median(past)) if len(past) >= MIN_DAYS and median(past) > 0 else ""
             change = (q.price / q.prev - 1) * 100
-            rows.append([C.name(c), "%s%s　%+.2f%%" % (C.cash(q.amount), ratio, change), (change > 0) - (change < 0)])
-        detail = ["%s：%s" % (k, v) for k, v in fields] + ["%s　%s" % (n, v) for n, v, _ in rows] + [NOTE]
+            lines.append("%s　%s%s　%+.2f%%" % (C.name(c), C.cash(q.amount), ratio, change))
+            rows.append([C.name(c), C.cash(q.amount), (change > 0) - (change < 0), q.amount / 1e4])
+        detail = ["%s：%s" % (k, v) for k, v in fields] + lines + [NOTE]
         return {"time": C.stamp(now), "code": "竞价", "kind": kind, "amount": round(total, 2), "alert": True,
                 "side": {1: "偏强", -1: "偏弱", 0: ""}[way] if hot else "", "detail": "\n".join(detail),
-                "card": {"fields": fields, "title": "竞价成交最多的 ETF", "rows": rows, "note": NOTE}}
+                "card": {"fields": fields, "title": "竞价成交最多的 ETF（红高开，绿低开）", "rows": rows, "note": NOTE}}

@@ -1,4 +1,4 @@
-"""飞书推送：群里“自定义机器人”的 webhook。只推国家队动向和开盘竞价小结，其余信号留在网页上看。
+"""飞书推送：群里“自定义机器人”的 webhook。只推国家队动向、开盘竞价小结和自选，其余信号留在网页上看。
 
 地址和签名密钥只从环境变量读，不写进数据目录、日志和网页接口。
 """
@@ -12,8 +12,8 @@ import threading
 import time
 from typing import List, Optional
 
+from . import cards, net
 from . import config as C
-from . import net
 
 RETRY_AFTER = (3, 15, 60)  # 秒
 
@@ -32,24 +32,19 @@ def card(e: dict) -> dict:
         title = "开盘竞价｜宽基 ETF · %s %s" % (e["kind"], C.cash(e["amount"]))
         color = color if e.get("side") else "blue"
     c = e["card"]
-    elements = [{"tag": "div", "fields": [
-        {"is_short": True, "text": {"tag": "lark_md", "content": "**%s**\n%s" % (k, v)}} for k, v in c["fields"]]}]
+    facts = [(k, v, 0) for k, v in c["fields"]]
+    elements = [cards.kpis(facts)]
     if c["rows"]:
-        font = {1: "<font color='red'>%s</font>", -1: "<font color='green'>%s</font>", 0: "%s"}
-        elements += [{"tag": "hr"}, {"tag": "markdown", "content": "**%s**\n" % c["title"] + "\n".join(
-            "%s　%s" % (name, font[way] % value) for name, value, way in c["rows"])}]
-    elements.append({"tag": "note", "elements": [
-        {"tag": "plain_text", "content": "%s\n%s · etfpulse" % (c["note"], C.both_clocks(e["time"]))}]})
-    return {"config": {"wide_screen_mode": True}, "elements": elements,
-            "header": {"template": color, "title": {"tag": "plain_text", "content": title}}}
+        elements.append(cards.bars(c["title"], [("%s  %s" % (name, text), value, way) for name, text, way, value in c["rows"]]))
+    if len(c.get("past", ())) > 1:
+        elements.append(cards.columns("最近几日合计（亿元，正为净申购）", c["past"]))
+    return cards.wrap(title, color, elements + [cards.note(c["note"], e["time"])])
 
 
 def outage_card(text: str, ok: bool) -> dict:
-    return {"config": {"wide_screen_mode": True},
-            "header": {"template": "blue" if ok else "grey", "title": {
-                "tag": "plain_text", "content": "国家队动向 · " + ("行情已恢复" if ok else "行情中断")}},
-            "elements": [{"tag": "div", "text": {"tag": "plain_text", "content": text}},
-                         {"tag": "note", "elements": [{"tag": "plain_text", "content": "etfpulse"}]}]}
+    return cards.wrap("国家队动向 · " + ("行情已恢复" if ok else "行情中断"), "blue" if ok else "grey", [
+        {"tag": "div", "text": {"tag": "plain_text", "content": text}},
+        {"tag": "note", "elements": [{"tag": "plain_text", "content": "etfpulse"}]}])
 
 
 class Feishu:

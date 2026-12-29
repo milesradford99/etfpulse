@@ -27,8 +27,8 @@ button.ghost { background: transparent; }
 .actions { display: flex; gap: 10px; align-items: center; }
 .switch { display: flex; align-items: center; gap: 6px; cursor: pointer; }
 
-.tabs { display: flex; gap: 4px; padding: 10px 24px 0; }
-.tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 8px 14px; color: var(--muted); }
+.tabs { display: flex; gap: 4px; padding: 10px 24px 0; overflow-x: auto; }
+.tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 8px 14px; color: var(--muted); white-space: nowrap; }
 .tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
 .pill { display: inline-block; min-width: 18px; padding: 0 6px; border-radius: 9px; background: var(--up); color: #fff; font-size: 12px; line-height: 18px; text-align: center; }
 .pill:empty { display: none; }
@@ -52,6 +52,14 @@ table.grid { width: 100%; border-collapse: collapse; font-variant-numeric: tabul
 .hot { color: var(--up); font-weight: 600; } .warm { color: var(--warn); font-weight: 600; }
 .pos { display: inline-block; width: 90px; height: 6px; border-radius: 3px; background: var(--line); position: relative; vertical-align: middle; }
 .pos i { position: absolute; top: -3px; width: 4px; height: 12px; border-radius: 2px; background: var(--ink); }
+.gauge { display: inline-block; width: 120px; height: 8px; border-radius: 4px; background: var(--line); position: relative; vertical-align: middle; }
+.gauge i { position: absolute; top: 0; height: 8px; border-radius: 4px; }
+.gauge i.up { background: var(--up); } .gauge i.down { background: var(--down); }
+.gauge u { position: absolute; top: -2px; width: 1px; height: 12px; background: var(--muted); }
+.gauge + span { display: inline-block; min-width: 34px; }
+.spark { width: 110px; height: 28px; vertical-align: middle; }
+.spark path { fill: none; stroke: var(--muted); stroke-width: 1.5; } .spark path.up { stroke: var(--up); } .spark path.down { stroke: var(--down); }
+.spark line { stroke: var(--muted); stroke-width: .7; stroke-dasharray: 3 3; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; display: grid; gap: 2px; font-size: 13px; }
 .card b { font-size: 24px; font-variant-numeric: tabular-nums; }

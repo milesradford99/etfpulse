@@ -36,7 +36,7 @@ async function poll() {
     $('#status').innerHTML = '<span class="err">未连接到本机程序，请确认 etfpulse 仍在运行</span>';
     return;
   }
-  const sig = JSON.stringify([state.updated, state.error, state.notify, state.indices, state.etfs, state.team, state.push, state.events.length, state.loading]);
+  const sig = JSON.stringify([state.updated, state.error, state.notify, state.indices, state.etfs, state.team, state.watch, state.push, state.events.length, state.loading]);
   renderStatus();
   if (sig === lastSig) return;
   lastSig = sig;
@@ -49,6 +49,7 @@ function renderStatus() {
   if (new Date().getTimezoneOffset() !== -480) html += '（本地 ' + new Date(s.updated ? s.updated.replace(' ', 'T') + '+08:00' : Date.now()).toLocaleTimeString('zh-CN', {hour: '2-digit', minute: '2-digit', hour12: false}) + '）';
   if (s.loading) html += ' · 首次加载历史数据中';
   if (s.error) html += ' · <span class="err">' + esc(s.error) + '</span>';
+  if (s.watch.error) html += ' · <span class="err">' + esc(s.watch.error) + '</span>';
   if (s.push.feishu) html += s.push.error ? ' · <span class="err">飞书推送失败：' + esc(s.push.error) + '</span>' : ' · 飞书已配置';
   $('.actions').hidden = !!s.readonly;
   $('#status').innerHTML = html;
@@ -59,6 +60,7 @@ function renderStatus() {
 function render() {
   if (!state) return;
   if (tab === 'team') renderTeam();
+  if (tab === 'watch') renderWatch();
   if (tab === 'index') { renderIndex(); if (selected) renderDetail(); }
   if (tab === 'etf') renderEtf();
   if (tab === 'events') renderEvents();
@@ -83,6 +85,34 @@ function renderTeam() {
     '<tr class="total"><td>合计</td><td>' + (t.total / 1e8).toFixed(1) + '</td>' + days.map(d => cell(d.net)).join('') + cell(days.reduce((a, d) => a + d.net, 0)) + '</tr>' +
     rows.map(r => '<tr><td>' + esc(r.e.name) + '<span class="code">' + esc(r.e.code) + '</span></td><td class="muted">' + (t.funds[r.e.code] ? (t.funds[r.e.code][0] / 1e8).toFixed(1) : '—') + '</td>' +
       days.map(d => cell(d.funds[r.e.code])).join('') + cell(r.sum) + '</tr>').join('') + '</tbody>';
+}
+
+// ---------------- 自选 ----------------
+function atrGauge(v, steps) {
+  if (!num(v)) return '<span class="muted">—</span>';
+  const max = steps[1], x = k => 50 + Math.max(-1, Math.min(1, k / max)) * 50, a = Math.min(50, x(v)), b = Math.max(50, x(v));
+  return '<span class="gauge" title="刻度：±' + steps[0] + ' 倍 ATR"><i class="' + tone(v) + '" style="left:' + a.toFixed(1) + '%;width:' + (b - a).toFixed(1) + '%"></i>' +
+    '<u style="left:' + x(-steps[0]) + '%"></u><u style="left:50%"></u><u style="left:' + x(steps[0]) + '%"></u></span> <span class="' + (Math.abs(v) >= steps[0] ? tone(v) : 'muted') + '">' + (v > 0 ? '+' : '') + v.toFixed(1) + '</span>';
+}
+function sparkline(ys, prev) {
+  if (!ys || ys.length < 2) return '<span class="muted">—</span>';
+  const lo = Math.min(prev, ...ys), hi = Math.max(prev, ...ys), y = v => 25 - 22 * (v - lo) / (hi - lo || 1);
+  return '<svg class="spark" viewBox="0 0 110 28" role="img" aria-label="今日走势"><line x1="0" x2="110" y1="' + y(prev) + '" y2="' + y(prev) + '"/><path class="' + tone(ys[ys.length - 1] - prev) + '" d="' +
+    ys.map((v, i) => (i ? 'L' : 'M') + (110 * i / (ys.length - 1)).toFixed(1) + ' ' + y(v).toFixed(1)).join('') + '"/></svg>';
+}
+function renderWatch() {
+  const w = state.watch;
+  if (!w.rows.length) { $('#watchTable').innerHTML = '<tbody><tr><td class="muted">自选是空的。在运行 etfpulse 的机器上添加：python3 -m etfpulse watch add 601857 00700.HK AAPL</td></tr></tbody>'; return; }
+  const head = '<thead><tr><th>自选</th><th>现价</th><th>涨跌幅</th><th>今日走势</th><th>波动（ATR 倍数）</th><th>量比</th><th>20 日区间</th><th>设定价位</th><th>提醒</th><th>更新</th><th>状态</th></tr></thead>';
+  $('#watchTable').innerHTML = head + '<tbody>' + w.rows.map(r => {
+    const c = pct(r), etf = r.type === 'ETF';
+    const set = r.above.map(x => '<span class="up">↑' + x + '</span>').concat(r.below.map(x => '<span class="down">↓' + x + '</span>')).join(' ');
+    return '<tr><td>' + esc(r.name) + '<span class="code">' + esc(r.code) + '</span></td><td class="' + tone(c) + '">' + priceText(r.price, etf) + '</td>' +
+      '<td class="' + tone(c) + '">' + (c == null ? '—' : (c > 0 ? '+' : '') + c.toFixed(2) + '%') + '</td><td>' + sparkline(r.spark, r.prev) + '</td><td>' + atrGauge(r.move, w.steps) + '</td>' +
+      '<td class="' + (r.ratio >= 2 ? 'warm' : '') + '">' + fix(r.ratio) + '</td>' +
+      '<td>' + (num(r.low) ? position({price: r.price, support: [r.low], pressure: [0, r.high]}).replace(/title="[^"]*"/, 'title="前 20 日最低 ' + priceText(r.low, etf) + ' → 最高 ' + priceText(r.high, etf) + '"') : '—') + '</td>' +
+      '<td>' + (set || '<span class="muted">—</span>') + '</td><td class="muted">' + (r.alerts === 'all' ? '全部' : '价位、涨跌停') + '</td><td class="muted">' + esc(r.time || '—') + '</td><td>' + stateTag(r) + '</td></tr>';
+  }).join('') + '</tbody>';
 }
 
 // ---------------- 指数表 ----------------
@@ -156,7 +186,7 @@ async function renderEvents() {
     const open = openEvents.has(id);
     return '<li class="' + (e.alert ? 'alert' : '') + '"><div class="row" data-id="' + esc(id) + '" role="button" tabindex="0" aria-expanded="' + open + '">' +
       '<span class="t">' + esc(e.time.slice(11, 19)) + '</span><span>' + esc(e.name) + '</span>' +
-      '<span class="k ' + (/买|强/.test(e.side) ? 'up' : /卖|弱/.test(e.side) ? 'down' : '') + '">' + esc(e.kind) + (e.side && e.group !== 'team' ? ' · ' + esc(e.side) : '') + '</span>' +
+      '<span class="k ' + (e.way > 0 || /买|强/.test(e.side) ? 'up' : e.way < 0 || /卖|弱/.test(e.side) ? 'down' : '') + '">' + esc(e.kind) + (e.side && e.group !== 'team' ? ' · ' + esc(e.side) : '') + '</span>' +
       (e.alert ? '<span class="tag" style="color:var(--up)">重点</span>' : '') + (e.review ? '<span class="tag">复盘</span>' : '') +
       '<span class="amt">' + (e.amount ? cash(e.amount) : esc(e.detail.split('，')[0])) + '</span></div>' +
       (open ? '<pre>' + esc(e.detail) + '</pre>' : '') + '</li>';
