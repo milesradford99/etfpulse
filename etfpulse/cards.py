@@ -6,12 +6,13 @@
 from __future__ import annotations
 
 import datetime as dt
-from typing import List, NamedTuple, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from . import config as C
 from . import market
 from .book import Item
 from .market import Day, Tick
+from .news import Event, Notice
 
 UP, DOWN, GREY = "#C8322B", "#2FA872", "#8A94A3"
 LINE, AVERAGE = "#3B7DDD", "#C98A1B"
@@ -39,6 +40,7 @@ class Shot(NamedTuple):
     fired: List[str]                        # 当天触发过的信号
     step: float                             # 提醒门槛：几倍 ATR、几倍成交量，画成参考线
     times: float
+    news: str = ""                          # 公告一栏，写好的 markdown；ETF 和指数为空
 
     @property
     def change(self) -> float:
@@ -273,16 +275,72 @@ def single(s: Shot, now: dt.datetime) -> dict:
         charts.append(surge(s))
     color = {1: "red", -1: "green", 0: "blue"}[_tilt(s.marks)]
     text = "；".join(m.detail for m in s.marks) + "。"
-    return wrap(title, color, [kpis(_facts(s))] + [c for c in charts if c] + [note(text + _delay(s, now), C.stamp(now))])
+    news = [{"tag": "markdown", "content": s.news}] if s.news else []
+    return wrap(title, color, [kpis(_facts(s))] + [c for c in charts if c] + news + [note(text + _delay(s, now), C.stamp(now))])
 
 
 def _row(s: Shot) -> Tuple[str, float, float]:
     return "%s  %+.2f%%" % (s.tick.name, s.change * 100), s.move or 0.0, s.change
 
 
+def notices(rows: List[Notice], limit: int = 2) -> str:
+    """一只股票的公告：最重要的几条带链接，其余只写数量。"""
+    def short(s: str) -> str:
+        s = plain(s).replace("[", "［").replace("]", "］")
+        return s if len(s) <= 40 else s[:39] + "…"
+    out = ["%s [%s](%s)" % (paint(n.time.strftime("%m-%d %H:%M"), 0), short(n.title), n.link) for n in rows[:limit]]
+    if len(rows) > limit:
+        out.append(paint("另有 %d 份" % (len(rows) - limit), 0))
+    return "\n".join(out)
+
+
+def brief(name: str, day: dt.date, names: Dict[str, str], fresh: Dict[str, List[Notice]], events: List[Event],
+          failed: List[str], now: dt.datetime) -> dict:
+    """盘前的公告和事件。"""
+    def when(date: str) -> str:
+        n = (dt.date.fromisoformat(date) - day).days
+        return "**今天**" if n == 0 else "**明天**" if n == 1 else "%s 周%s" % (date[5:], "一二三四五六日"[dt.date.fromisoformat(date).weekday()])
+    out: List[dict] = [kpis([("有新公告", "%d 只" % len(fresh), 0), ("7 天内的事件", "%d 个" % len(events), 0)])]
+    if events:
+        out.append({"tag": "markdown", "content": "\n".join("%s　%s　**%s**　%s" % (
+            when(e.date), plain(names[e.code]), e.kind, paint(plain(e.detail[:30]), 0) if e.detail else "") for e in events[:20])})
+    if events and fresh:
+        out.append({"tag": "hr"})
+    order = sorted(fresh, key=lambda c: (not fresh[c][0].major, list(names).index(c)))
+    out += [{"tag": "markdown", "content": "**%s**\n%s" % (plain(names[c]), notices(fresh[c]))} for c in order[:25]]
+    text = "例行文件已略去。" + ("美股的财报日没有数据来源，不在上面。" if name == "美股" else "")
+    if failed:
+        text = "没有查全：%s。" % "、".join(failed[:8]) + text
+    return wrap("%s盘前｜公告和事件" % name, "blue", out + [note(text, C.stamp(now))])
+
+
+def tide(name: str, index: str, move: float, shots: List[Shot], now: dt.datetime) -> dict:
+    """随大盘涨跌的合成一张。"""
+    shots = sorted(shots, key=lambda s: -(s.move or 0))
+    way = _tilt([m for s in shots for m in s.marks])
+    return wrap("%s｜%d 只随大盘%s" % (name, len(shots), {1: "上涨", -1: "下跌", 0: "波动"}[way]), {1: "red", -1: "green", 0: "blue"}[way], [
+        kpis([(index + "今日", "%+.2f%%" % (move * 100), move), ("一起动的", "%d 只" % len(shots), 0)]),
+        bars("今日涨跌是平时波动的几倍（ATR）", [_row(s) for s in shots], (-shots[0].step, shots[0].step)),
+        note("触发时扣掉%s的涨跌，各只自己的变动都不到 1 倍 ATR。" % index, C.stamp(now))])
+
+
+def total(move: float, index: Optional[float], shots: List[Shot], count: int, now: dt.datetime) -> dict:
+    """A 股持仓合计涨跌。各只只写自己的涨跌幅，不写占比和金额。"""
+    facts: List[Tuple[str, str, float]] = [("A 股持仓今日", "%+.2f%%" % (move * 100), move)]
+    if index is not None:
+        facts.append(("沪深300", "%+.2f%%" % (index * 100), index))
+    word = "上涨" if move > 0 else "下跌"
+    facts.append((word + "的", "%d / %d 只" % (len(shots), count), 0))
+    top = shots[:6]
+    return wrap("A 股持仓今日 %+.1f%%" % (move * 100), "red" if move > 0 else "green", [
+        kpis(facts), bars("影响最大的几只今日涨跌（%）", [("%s  %+.2f%%" % (s.tick.name, s.change * 100), s.change * 100, s.change) for s in top]),
+        note("按对持仓合计的影响从大到小排。每个方向每天只提醒一次。", C.stamp(now))])
+
+
 def many(shots: List[Shot], now: dt.datetime) -> dict:
     shots = sorted(shots, key=lambda s: -(s.move or 0))
-    rows = "\n".join("**%s**　%s" % (plain(s.tick.name), "　".join(paint(m.kind, m.way) if m.way else m.kind for m in s.marks)) for s in shots)
+    rows = "\n".join("**%s**　%s" % (plain(s.tick.name), "　".join(paint(m.kind, m.way) if m.way else m.kind for m in s.marks))
+                     + ("　" + s.news.split("\n")[0] if "](" in s.news else "") for s in shots)
     color = {1: "red", -1: "green", 0: "blue"}[_tilt([m for s in shots for m in s.marks])]
     return wrap("自选 %d 只同时异动" % len(shots), color, [
         bars("今日涨跌是平时波动的几倍（ATR）", [_row(s) for s in shots], (-shots[0].step, shots[0].step)), {"tag": "markdown", "content": rows},

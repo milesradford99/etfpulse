@@ -1,7 +1,8 @@
 """自选和持仓：两个本机 JSON 文件，以及维护它们的命令行。
 
 - watchlist.json：自选，每只可以设价位（above 上穿、below 下破）和提醒范围（all 全部，key 只推价位、涨跌停、停牌）。
-- positions.json：持仓股数和成本，只有本人可读。持仓自动算自选，并且推全部提醒。
+- positions.json：持仓股数和成本，只有本人可读。持仓自动算自选，并且推全部提醒；占比很小的由 watch.py 减少提醒，
+  在自选里写明 all 的除外。
 程序每次查询前检查文件有没有变，改完不用重启。网页没有登录，所以股数、成本和盈亏都不放到网页上。
 """
 from __future__ import annotations
@@ -23,6 +24,7 @@ class Item(NamedTuple):
     shares: Optional[float] = None
     cost: Optional[float] = None
     held: bool = False
+    pinned: bool = False             # 自选里写明了 all，占比再小也推全部
 
 
 def _levels(v) -> Tuple[float, ...]:
@@ -79,7 +81,8 @@ class Book:
                 alerts = r.get("alerts", "key")
                 if alerts not in ("all", "key"):
                     raise ValueError("%s 的 alerts 只能是 all 或 key" % code)
-                items[code] = Item(code, str(r.get("name") or code), alerts, _levels(r.get("above")), _levels(r.get("below")))
+                items[code] = Item(code, str(r.get("name") or code), alerts, _levels(r.get("above")), _levels(r.get("below")),
+                                   pinned=alerts == "all")
             for r in self._read(self.position_path):
                 code = market.normalize(r["code"])
                 old = items.get(code) or Item(code, str(r.get("name") or code), "all")
@@ -137,7 +140,7 @@ def main(argv: List[str], default_dir: str) -> int:
     a.add_argument("codes", nargs="+", help="601857、510300、00700.HK、AAPL；指数写 sh000300、HSI、SPX")
     a.add_argument("--above", type=float, nargs="*", help="涨到这些价位时提醒；只写 --above 表示清空")
     a.add_argument("--below", type=float, nargs="*", help="跌到这些价位时提醒；只写 --below 表示清空")
-    a.add_argument("--alerts", choices=("all", "key"), help="all 推全部提醒；key 只推价位、涨跌停和停牌（默认）")
+    a.add_argument("--alerts", choices=("all", "key"), help="all 推全部提醒，占比很小的持仓也一样；key 只推价位、涨跌停和停牌（默认）")
     t = actions["watch"].add_parser("test", help="用当前行情发一张测试卡片到飞书")
     t.add_argument("codes", nargs="+")
     s = actions["position"].add_parser("set", help="设置一只持仓，股数和成本可以不填")

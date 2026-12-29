@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from etfpulse import book, cards, cli, market, net, watch
+from etfpulse import book, cards, cli, market, net, news, watch
 from etfpulse import engine as engine_mod
 from etfpulse import config as C
 from etfpulse.book import Book, Item
@@ -107,8 +107,8 @@ class RuleTest(unittest.TestCase):
         self.item = Item(SH, "中国石油", "all")
         self.lv = watch.levels(bars(), "2026-12-16", 100.0)
 
-    def found(self, t, item=None, day=None, base=(), i=60, fired=()):
-        return [x.key for x in watch.detect(item or self.item, t, self.lv, day, list(base), i, set(fired))]
+    def found(self, t, item=None, day=None, base=(), i=60, fired=(), **kw):
+        return [x.key for x in watch.detect(item or self.item, t, self.lv, day, list(base), i, set(fired), **kw)]
 
     def test_wilder_atr(self):
         self.assertAlmostEqual(watch.wilder_atr(bars(30)), 2.0)
@@ -131,6 +131,22 @@ class RuleTest(unittest.TestCase):
         self.assertEqual(self.found(tick(price=96.9)), ["atr/1.5/-1", "low"])
         self.assertEqual(self.found(tick(price=105.1), fired=["high"]), ["atr/2.5/1"])
 
+    def test_market_driven_moves_are_separate(self):
+        low = tick(price=96.9)                                          # 跌 3.1%，1.55 倍 ATR
+        self.assertEqual(self.found(low, index=-0.005), ["atr/1.5/-1", "low"])     # 扣掉后仍有 1.3 倍
+        self.assertEqual(self.found(low, index=-0.02), ["tide/1.5/-1", "low"])     # 扣掉后 0.55 倍
+        self.assertEqual(self.found(low, index=0.02), ["atr/1.5/-1", "low"])       # 大盘在涨，更是自己在跌
+        self.assertEqual(self.found(tick(price=96.9, type="指数"), index=-0.02), ["atr/1.5/-1", "low"])
+        text = watch.detect(self.item, low, self.lv, None, [], 60, set(), -0.035)[0].detail
+        self.assertIn("沪深300 -3.50%，扣掉后并没有跌", text)
+
+    def test_small_positions_only_get_big_moves(self):
+        self.assertEqual(self.found(tick(price=103.1), small=True), [])
+        self.assertEqual(self.found(tick(price=105.1), small=True), ["atr/2.5/1"])
+        self.assertEqual(self.found(tick(price=100.5, iopv=99.0), small=True), [])
+        item = Item(SH, "", "all", above=(103.0,))
+        self.assertEqual(self.found(tick(price=103.1, limit_up=103.1), item, small=True), ["above/103", "up"])
+
     def test_break_needs_quiet_days(self):
         rows = bars()
         rows[-2] = rows[-2]._replace(high=102)      # 前天刚创过新高
@@ -151,7 +167,14 @@ class RuleTest(unittest.TestCase):
         today = flat(upto=56)
         for j in range(56, 61):
             today.volumes[j], today.prices[j] = today.volumes[55] + 400 * (j - 55), 100.8
-        self.assertEqual(self.found(tick(price=100.8), day=today, base=base), ["surge/1"])
+        self.assertEqual(self.found(tick(price=100.8), day=today, base=base), ["surge/1/quiet"])       # 当天才涨 0.4 倍 ATR，只记录
+        self.assertEqual(self.found(tick(price=100.8), day=today, base=base, fired=["surge/1/quiet"]), [])
+        strong = dict(t=tick(price=100.8, prev=98.7), day=today, base=base)                            # 当天涨 1.05 倍，提醒
+        self.assertEqual(self.found(fired=["surge/1/quiet"], **strong), ["surge/1"])
+        self.assertEqual(self.found(fired=["surge/1"], **strong), [])
+        self.assertEqual(self.found(tick(price=100.8), day=today, base=base, fired=["surge/1"]), [])   # 提醒过就不再记录
+        self.assertEqual(self.found(tick(price=100.8, prev=103.5), day=today, base=base), ["surge/1/quiet"])   # 当天在跌，方向相反
+        self.assertEqual(self.found(small=True, **strong), [])
         self.assertEqual(self.found(tick(price=100.2), day=today, base=base), [])             # 量够，价格没动
         self.assertEqual(self.found(tick(price=100.8), day=today, base=base[:2]), [])         # 基准不足 3 天
         self.assertEqual(self.found(tick(price=100.8, type="指数"), day=today, base=base), [])
@@ -170,8 +193,11 @@ class WatcherTest(unittest.TestCase):
         self.price = {}
         self.extra = {}
         self.asked = []
-        for name, f in (("fetch_ticks", self.ticks), ("fetch_daily", lambda t: bars()), ("fetch_minutes", self.minutes)):
-            p = mock.patch.object(market, name, f)
+        self.notices = []
+        self.events = []
+        for name, f in (("fetch_ticks", self.ticks), ("fetch_daily", lambda t: bars()), ("fetch_minutes", self.minutes),
+                        ("fetch_notices", lambda codes: (list(self.notices), [])), ("fetch_events", lambda codes, a, b: (list(self.events), []))):
+            p = mock.patch.object(news if name in ("fetch_notices", "fetch_events") else market, name, f)
             p.start()
             self.addCleanup(p.stop)
 
@@ -237,10 +263,10 @@ class WatcherTest(unittest.TestCase):
         w = self.watcher(SH, HK, US)
         w.poll(self.now)
         self.step(w)
-        self.assertEqual(self.asked[-1], [SH, HK])                 # 北京时间上午，美股没开
+        self.assertEqual(self.asked[-1], [SH, HK, "sh000300", "hkHSI"])     # 北京时间上午，美股没开；带上开着的市场的大盘
         self.now = dt.datetime(2026, 12, 16, 22, 45)
         self.step(w)
-        self.assertEqual(self.asked[-1], [US])
+        self.assertEqual(self.asked[-1], [US, "us.INX"])
         n = len(self.asked)
         w.state["summed"] = {"A": "2026-12-19", "HK": "2026-12-19", "US": "2026-12-18"}
         self.now = dt.datetime(2026, 12, 19, 10, 0)                # 周六不联网
@@ -300,6 +326,144 @@ class WatcherTest(unittest.TestCase):
             self.assertEqual(get.call_count, 1)
         self.assertIn("取不到", w.view(self.now)["error"])
 
+    def hold(self, w, events, clock):
+        """只取卡片标题。"""
+        w.hold(events)
+        return [c["header"]["title"]["content"] for c in w.flush(self.now, clock)]
+
+    def test_market_driven_moves_share_one_card(self):
+        codes = [SH, "sh601288", "sh601998"]
+        w = self.watcher(*codes)
+        self.assertEqual(self.hold(w, w.poll(self.now), 1000), [])
+        w.state["fired"] = {c: ["2026-12-16", ["low"]] for c in codes}      # 新低另外单独提醒，这里不看
+        self.price["sh000300"] = 97.5
+        found = self.step(w, sh601857=96.9, sh601288=96.8)
+        self.assertEqual(kinds(found), ["随大盘跌超 1.5 倍 ATR"] * 2)
+        self.assertEqual(self.hold(w, found, 1060), [])
+        found = self.step(w, sh601998=96.7)
+        self.assertEqual(self.hold(w, found, 1120), [])
+        self.assertEqual(self.hold(w, [], 1361), ["A 股｜3 只随大盘下跌"])
+        found = self.step(w, sh601857=94.6)                                 # 大盘没动，它自己又跌了：单独发
+        self.assertEqual(self.hold(w, found, 1400), ["sh601857 94.6｜跌超 2.5 倍 ATR"])
+        self.price["sh000300"] = 95.5
+        found = self.step(w, sh601288=94.7)
+        self.assertEqual(self.hold(w, found, 1500), [])
+        self.assertEqual(self.hold(w, [], 1900), [])                        # 两张之间至少隔 30 分钟
+        self.assertEqual(self.hold(w, [], 1361 + 1800), ["A 股｜1 只随大盘下跌"])
+        self.assertEqual(self.step(w), [])
+
+    def test_own_move_replaces_waiting_market_move(self):
+        w = self.watcher(SH)
+        w.poll(self.now)
+        w.state["fired"] = {SH: ["2026-12-16", ["low"]]}
+        self.price["sh000300"] = 97.5
+        self.assertEqual(self.hold(w, self.step(w, sh601857=96.9), 1000), [])
+        self.price["sh000300"] = 100.0                                      # 大盘涨回来了，它没有
+        self.assertEqual(self.hold(w, self.step(w), 1060), ["sh601857 96.9｜跌超 1.5 倍 ATR"])
+        self.assertEqual(self.hold(w, self.step(w), 9999), [])
+
+    def positions(self, w, **shares):
+        for c, n in shares.items():
+            w.book.edit(w.book.position_path, c, {"shares": n, "name": c})
+
+    def test_small_positions(self):
+        w = self.watcher()
+        self.positions(w, sh601857=1000, sh601288=4, sh601998=4, usAAPL=1)  # 美股按汇率折算：1 股 ≈ 667 元，占 0.66%
+        w.book.edit(w.book.watch_path, "sh601998", {"alerts": "all"})       # 自己写明要全部提醒
+        w.book.edit(w.book.position_path, HK, {"name": "没填股数"})
+        w.poll(self.now)
+        self.assertEqual(w._small(), {"sh601288"})
+        self.assertEqual({e["code"] for e in self.step(w, sh601288=103.2, sh601998=103.2)}, {"sh601998"})
+        self.assertEqual(kinds(self.step(w, sh601288=105.2)), ["涨超 2.5 倍 ATR"])
+        self.assertEqual({r["alerts"] for r in w.view(self.now)["rows"]}, {"all"})     # 网页上看不出哪些占比小
+
+    def test_portfolio_move_once_and_never_recorded(self):
+        feishu = mock.Mock(error="")
+        w = self.watcher()
+        self.positions(w, sh601857=300, sh601288=100, hk00700=9999)
+        with mock.patch.object(C, "now", lambda: self.now):
+            e = engine_mod.Engine(self.dir.name, feishu=feishu)
+            self.addCleanup(e.stop)
+
+            def sent(**price):
+                self.now += dt.timedelta(minutes=1)
+                self.price.update(price)
+                feishu.push.reset_mock()
+                e._watchlist()
+                return [c for c in feishu.push.call_args[0][0] if "持仓今日" in c["header"]["title"]["content"]]
+            self.assertEqual(sent(), [])
+            self.assertEqual(sent(sh601857=97.5, hk00700=80.0), [])         # 合计 -1.9%，港股不算
+            got = sent(sh601857=97.2)
+            self.assertEqual([c["header"]["title"]["content"] for c in got], ["A 股持仓今日 -2.1%"])
+            self.assertEqual(sent(sh601857=96.0), [])
+            self.assertEqual(len(sent(sh601857=104.0)), 1)                  # 反方向再提醒一次
+            text = json.dumps(got, ensure_ascii=False)
+            for secret in ("300股", "840", "39160", "75"):                  # 股数、盈亏金额、占比
+                self.assertNotIn(secret, text.replace("沪深300", ""))
+            for x in (e.view(), e.events):
+                self.assertNotIn("持仓", json.dumps(x, ensure_ascii=False))
+            e.settings["notify"] = False
+            e.watch.state["fired"].pop("合计")
+            self.assertEqual(sent(), [])                                    # 关掉提醒时不发，也不攒着
+            e.settings["notify"] = True
+            self.assertEqual(sent(), [])
+
+    def test_card_says_whether_there_is_news(self):
+        w = self.watcher(SH, HK, "sh510300")
+        self.extra["sh510300"] = {"type": "ETF"}
+        w.poll(self.now)
+        old = news.Notice(SH, dt.datetime(2026, 12, 15, 14, 0), "旧公告", "u")   # 上一交易日收盘前，市场已经知道
+        new = news.Notice(SH, dt.datetime(2026, 12, 15, 18, 0), "控股股东减持[计划]", "https://x/1")
+        self.notices = [old, new]
+        self.assertIn("[控股股东减持［计划］](https://x/1)", w._news_text([SH], 0)[SH])
+        self.assertNotIn("旧公告", w._news_text([SH], 0)[SH])
+        self.assertEqual(w._news_text([HK, "sh510300"], 0), {HK: "上一交易日收盘以来没有查到公告"})
+        with mock.patch.object(news, "fetch_notices", side_effect=lambda codes: ([], codes)) as get:
+            w._news_text([SH], 500)
+            self.assertFalse(get.called)                                    # 10 分钟内不重复查
+            self.assertEqual(w._news_text([SH], 700), {SH: "公告暂时查不到"})
+        w.hold([w._event(SH, SH, watch.Trigger("high", "创 20 日新高", 1, "x"), self.now, "2026-12-16")])
+        self.assertIn("减持", json.dumps(w.flush(self.now, 2000), ensure_ascii=False))
+
+    def test_brief_before_open(self):
+        w = self.watcher(SH, HK, US)
+        self.positions(w, sh601857=1000, sh601288=1)
+        self.now = dt.datetime(2026, 12, 16, 8, 40)
+        w.poll(self.now)
+        titles = lambda cs: [c["header"]["title"]["content"] for c in cs]
+        self.notices = [news.Notice(SH, dt.datetime(2026, 12, 15, 18, 0), "回购股份", "u1"),
+                        news.Notice(SH, dt.datetime(2026, 12, 14, 18, 0), "太早的", "u0")]
+        self.events = [news.Event(HK, "2026-12-21", "除息", "每股派 1 元")]
+        self.assertEqual(w.brief(self.now, 0), [])
+        self.now = dt.datetime(2026, 12, 16, 8, 45, 3)
+        asked = []
+        with mock.patch.object(news, "fetch_notices", side_effect=lambda codes: (asked.append(codes), (self.notices, []))[1]):
+            got = w.brief(self.now, 0)
+        self.assertEqual(asked, [[SH, HK]])                                 # 美股另发；占比小的不查
+        self.assertEqual(titles(got), ["A 股和港股盘前｜公告和事件"])
+        text = json.dumps(got, ensure_ascii=False)
+        self.assertTrue("回购股份" in text and "12-21 周一" in text and "太早的" not in text)
+        self.assertEqual(watch.Watcher(self.dir.name).state["brief"], {"A": "2026-12-16 08:45:03"})
+        self.assertEqual(w.brief(self.now, 0), [])
+        self.now = dt.datetime(2026, 12, 16, 21, 50)                        # 美股没有新公告，也没有临近的事件
+        self.notices, self.events = [], []
+        self.assertEqual(w.brief(self.now, 0), [])
+        self.now = dt.datetime(2026, 12, 17, 8, 50)
+        self.assertEqual(w.brief(self.now, 0), [])                          # 没有新内容不发
+        self.now = dt.datetime(2026, 12, 18, 8, 50)                         # 周五提前说下周一的事
+        self.events = [news.Event(HK, "2026-12-21", "除息")]
+        self.assertEqual(len(w.brief(self.now, 0)), 1)
+
+    def test_brief_retries_then_says_what_is_missing(self):
+        w = self.watcher(SH)
+        w.poll(self.now)
+        with mock.patch.object(news, "fetch_events", lambda codes, a, b: ([], codes)):
+            self.now = dt.datetime(2026, 12, 17, 8, 50)
+            self.assertEqual(w.brief(self.now, 1000), [])
+            self.now = dt.datetime(2026, 12, 17, 9, 16)
+            self.assertEqual(w.brief(self.now, 1100), [])                   # 5 分钟后才再查
+            self.assertIn("没有查全：sh601857", json.dumps(w.brief(self.now, 1300), ensure_ascii=False))
+
     def test_web_view_hides_positions(self):
         w = self.watcher(SH)
         w.book.edit(w.book.position_path, SH, {"shares": 4321, "cost": 87.65, "name": "中国石油"})
@@ -340,7 +504,14 @@ class CardTest(unittest.TestCase):
         now = dt.datetime(2026, 12, 16, 15, 3)
         one = self.shot(US, marks, above=(98.0,), below=(96.0,), shares=4321.0, cost=95.55, held=True)
         many = [self.shot("sh60%04d" % i, marks, shares=4321.0, cost=95.55, held=True) for i in range(40)]
-        for c in (cards.single(one, now), cards.many(many, now), cards.summary("A 股", many, now)):
+        one = one._replace(news=cards.notices([news.Notice(US, now, "很长的标题" * 20, "https://x/" + "a" * 60)] * 9))
+        names = {"sh60%04d" % i: "某某股份" for i in range(40)}
+        fresh = {c: [news.Notice(c, now, "很长的标题" * 20, "https://data.eastmoney.com/" + "a" * 60)] * 5 for c in names}
+        events = [news.Event(c, "2026-12-18", "除息", "10派2.60元") for c in names]
+        for c in (cards.brief("A 股和港股", now.date(), names, fresh, events, [], now), cards.brief("美股", now.date(), names, fresh, [], list(names.values()), now)):
+            self.assertLess(len(json.dumps(c, ensure_ascii=False).encode("utf-8")), 20000)
+        for c in (cards.single(one, now), cards.many(many, now), cards.summary("A 股", many, now), cards.tide("A 股", "沪深300", -0.02, many, now),
+                  cards.total(-0.021, -0.01, many, 40, now)):
             text = json.dumps({"msg_type": "interactive", "card": c}, ensure_ascii=False)
             self.assertLess(len(text.encode("utf-8")), 20000)      # 飞书上限 20 KB
             self.assertNotIn("4321", text)                         # 群里不出现股数

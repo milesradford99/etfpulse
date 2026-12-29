@@ -330,9 +330,13 @@ class Engine:
     def _watchlist(self) -> None:
         now = C.now()
         alerts = self._accept(self.watch.poll(now), "watch")
+        on = bool(self.feishu and self.settings.get("notify"))
+        if not on:
+            self.watch.moved.clear()    # 持仓盈亏不发系统通知，那会打印到日志里
         if self.feishu:
             self.watch.hold(alerts)
-            self.feishu.push(self.watch.flush(now, time.time()))
+            t = time.time()
+            self.feishu.push(self.watch.flush(now, t) + (self.watch.brief(now, t) if on else []))
 
     def _auction(self) -> None:
         now = C.now()
