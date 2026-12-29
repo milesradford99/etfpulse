@@ -17,7 +17,12 @@ def default_dir() -> str:
 
 
 def main(argv=None) -> int:
-    p = argparse.ArgumentParser(prog="etfpulse", description="A 股宽基 ETF 国家队动向与盘中异动监测")
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] in ("watch", "position"):
+        from . import book
+        return book.main(argv, default_dir())
+    p = argparse.ArgumentParser(prog="etfpulse", description="A 股宽基 ETF 国家队动向与盘中异动监测",
+                                epilog="维护自选和持仓：etfpulse watch --help，etfpulse position --help")
     p.add_argument("--port", type=int, default=8765, help="本机网页端口，默认 8765；0 表示随机")
     p.add_argument("--host", default="127.0.0.1",
                    help="监听地址，默认只有本机能打开；0.0.0.0 表示局域网可访问（无登录，网页只读）")

@@ -238,6 +238,12 @@ class EngineTeamTest(unittest.TestCase):
         self.shares(again, FakeExchanges())
         self.assertEqual([x["partial"] for x in self.sent], [True, False])
         self.assertAlmostEqual(self.sent[1]["amount"], 4e8 * 22)
+        past = self.sent[1]["card"]["past"]  # 卡片上“最近几日合计”的柱子：从早到晚，日期各不相同
+        self.assertEqual(past[-1], ["12-16", self.sent[1]["amount"] / 1e8])
+        self.assertEqual([d for d, _ in past], sorted({d for d, _ in past}))
+        self.assertGreater(len(past), 1)
+        chart = feishu.card(dict(self.sent[1], group="team"))["elements"][-2]["chart_spec"]
+        self.assertEqual([v["n"] for v in chart["data"][0]["values"]], [d for d, _ in past])
 
     def test_intraday_alert_once_per_level_across_restart(self):
         e = self.engine()
@@ -338,7 +344,7 @@ class FeishuTest(unittest.TestCase):
         sent = []
         f.send = lambda body: sent.append(body)
         base = {"time": "2026-12-16 10:00:00", "detail": "d", "side": "卖出", "amount": 2e10, "kind": "疑似卖出",
-                "card": {"fields": [["截至", "10:00"]], "title": "放量最多的 ETF", "rows": [["甲", "9.0 亿元", -1]], "note": "n"}}
+                "card": {"fields": [["截至", "10:00"]], "title": "放量最多的 ETF", "rows": [["甲", "9.0 亿元", -1, 9.0]], "note": "n"}}
         f.batch([dict(base, group="etf"), dict(base, group="team")])
         for _ in range(100):
             if sent:

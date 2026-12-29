@@ -8,6 +8,7 @@
 - ETF 实时累计量（国家队提醒用）：盘中每 5 秒，一次请求取全部；连续 3 分钟取不到就提醒行情中断。
 - 开盘竞价：9:20–9:30 每 5 秒，9:25 撮合后发一条小结。
 - ETF 份额：缺最近交易日的数据时，每 10 分钟查一次（盘中 30 分钟）；不缺就不联网。
+- 自选（A 股、港股、美股）：每 10 秒检查一次，只在各自盘中联网，一次请求取全部，见 watch.py。
 
 省电模式（low_power）：报价 20 秒；不抓成交明细。
 工作日开盘后报价仍停在以前的日期，视为休市，按非交易时段的频率运行。
@@ -27,6 +28,7 @@ from . import auction, daily, flow, intraday, notify, prints, quotes, team
 from .feishu import Feishu, outage_card
 from .index_signals import IndexTracker, close_to
 from .levels import Series
+from .watch import Watcher
 
 MAX_EVENTS = 3000
 OUTAGE = 180  # 盘中连续多少秒没有实时报价算行情中断
@@ -49,6 +51,7 @@ class Engine:
         self.shares = team.Shares(folder)
         self.live = team.Live()
         self.auction = auction.Auction(folder)
+        self.watch = Watcher(folder)
         self.reached = ("", 0)  # (日期, 已提醒到的档位)
         self.live_ok = 0.0       # 最近一次拿到实时报价的时间
         self.outage = False
@@ -56,8 +59,8 @@ class Engine:
         self.histories: Dict[str, Series] = {}
         self.quotes: Dict[str, quotes.Quote] = {}
         self.charts: Dict[str, dict] = {}
-        self.busy = [False] * 7
-        self.due = [0.0] * 7
+        self.busy = [False] * 8
+        self.due = [0.0] * 8
         self.phase = ""
         self.closed: Optional[dt.date] = None  # 休市的工作日
         self.daily_kind = ""
@@ -197,6 +200,9 @@ class Engine:
         if now.weekday() < 5 and dt.time(9, 20) <= now.time() < dt.time(9, 30) and t >= self.due[6] and not self.busy[6]:
             self.due[6] = t + 5
             self._run(6, self._auction)
+        if t >= self.due[7] and not self.busy[7]:
+            self.due[7] = t + 10
+            self._run(7, self._watchlist)
 
     # ---------- 任务 ----------
 
@@ -321,6 +327,13 @@ class Engine:
                 text = "已超过 3 分钟没有拿到实时报价，恢复前不会有盘中提醒。" if down else "实时报价已恢复，继续监测。"
                 self.feishu.push([outage_card("%s\n%s" % (C.both_clocks(C.stamp(now)), text), ok=not down)])
 
+    def _watchlist(self) -> None:
+        now = C.now()
+        alerts = self._accept(self.watch.poll(now), "watch")
+        if self.feishu:
+            self.watch.hold(alerts)
+            self.feishu.push(self.watch.flush(now, time.time()))
+
     def _auction(self) -> None:
         now = C.now()
         today = now.date().isoformat()
@@ -429,9 +442,10 @@ class Engine:
                 if t > self.flow.last_seen.get(key, -1):
                     self.flow.last_seen[key] = t
 
-    def _accept(self, events: List[dict], group: str) -> None:
+    def _accept(self, events: List[dict], group: str) -> List[dict]:
+        """记录并提醒，返回要提醒的。自选配了飞书时由 _watchlist 画卡片，这里不发。"""
         if not events:
-            return
+            return []
         now = C.now()
         alerts = []
         with self.lock:
@@ -441,7 +455,8 @@ class Engine:
                     continue
                 self.known.add(self._key(e))
                 e["group"] = group
-                e["name"] = "多只 ETF" if e["code"] == "组合" else "宽基 ETF" if e["code"] in ("国家队", "竞价") else C.name(e["code"])
+                if group != "watch":
+                    e["name"] = "多只 ETF" if e["code"] == "组合" else "宽基 ETF" if e["code"] in ("国家队", "竞价") else C.name(e["code"])
                 e.setdefault("side", "")
                 try:
                     t = C.parse_stamp(e["time"])
@@ -461,8 +476,9 @@ class Engine:
                     self._save_json("events.json", self.events)
                 except OSError:
                     self.error = "本机记录保存失败"
-        if alerts:
+        if alerts and not (group == "watch" and self.feishu):
             self.notifier(alerts)
+        return alerts
 
     # ---------- 给界面的数据 ----------
 
@@ -514,7 +530,7 @@ class Engine:
             loading = not self.updated or sum(1 for c in C.INDEX_CODES if c in self.histories) == 0
             return {"now": C.stamp(now), "updated": self.updated, "active": C.active(now),
                     "notify": bool(self.settings.get("notify")), "loading": loading, "error": self.error,
-                    "indices": idx, "etfs": etfs,
+                    "indices": idx, "etfs": etfs, "watch": self.watch.view(now),
                     "push": {"feishu": self.feishu is not None, "error": self.feishu.error if self.feishu else ""},
                     "team": {"total": s.total, "signed": s.signed, "way": team.direction(s.signed, trend),
                              "last": C.hm(min(s.last * 60, C.sec(now))) if s.last else "", "funds": s.funds, "trend": trend,

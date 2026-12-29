@@ -124,7 +124,7 @@ def surge_event(s: Surge, trend: Optional[float], reached: int, now: dt.datetime
             "card": {"fields": [["当天累计放量", yi(s.total)], ["截至（北京时间）", asof], ["放量时价格", price],
                                 ["近 %d 日已确认" % TREND_DAYS, "数据不足" if trend is None else signed_yi(trend)]],
                      "title": "放量最多的 ETF",
-                     "rows": [[C.name(c), yi(a), sign(g)] for c, (a, g) in top],
+                     "rows": [[C.name(c), yi(a), sign(g), a / 1e8] for c, (a, g) in top],
                      "note": lines[-1]}}
 
 
@@ -303,7 +303,8 @@ def confirm_event(d: dict, days: List[dict], now: dt.datetime) -> dict:
     moves = sorted(((c, v) for c, v in x.items() if abs(v) >= 1e8), key=lambda i: -abs(i[1]))[:8]
     note = lines[-1] if not (d["complete"] and d["missing"]) else lines[-2] + "。" + lines[-1]
     return {"card": {"fields": fields, "title": "变动最大的 ETF", "note": note,
-                     "rows": [[C.name(c), signed_yi(v), sign(v)] for c, v in moves]},
+                     "rows": [[C.name(c), "%+.1f 亿" % (v / 1e8), sign(v), v / 1e8] for c, v in moves],
+                     "past": [[day, v / 1e8] for day, v in past[:5][::-1]] + [[d["date"][5:], total / 1e8]]},
             "time": C.stamp(now), "code": "国家队", "kind": "份额" + word, "side": "买入" if buy else "卖出",
             "amount": round(abs(total), 2), "detail": "\n".join(lines), "alert": True, "day": d["date"],
             "partial": not d["complete"]}
