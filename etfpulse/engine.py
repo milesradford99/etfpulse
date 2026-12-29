@@ -314,7 +314,7 @@ class Engine:
             self.outage = down
             if self.feishu and self.settings.get("notify"):
                 text = "已超过 3 分钟没有拿到实时报价，恢复前不会有盘中提醒。" if down else "实时报价已恢复，继续监测。"
-                self.feishu.push([outage_card("%s\n%s" % (C.stamp(now), text), ok=not down)])
+                self.feishu.push([outage_card("%s\n%s" % (C.both_clocks(C.stamp(now)), text), ok=not down)])
 
     def _team_alarm(self, now: dt.datetime) -> None:
         today = now.date().isoformat()

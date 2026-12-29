@@ -1,5 +1,6 @@
 import datetime as dt
 import json
+import os
 import tempfile
 import time
 import unittest
@@ -80,6 +81,42 @@ class SurgeTest(unittest.TestCase):
     def test_old_bar_is_review(self):
         s = team.surge({"510300": day_data({600: (5, 250e8, 1)})})
         self.assertTrue(team.surge_event(s, 1, 0, self.now)["review"])
+
+
+class ClockTest(unittest.TestCase):
+    """机器在任何时区，交易时段都按北京时间判断。"""
+
+    def setUp(self):
+        old = os.environ.get("TZ")
+
+        def restore():
+            os.environ.pop("TZ", None)
+            if old is not None:
+                os.environ["TZ"] = old
+            time.tzset()
+        self.addCleanup(restore)
+
+    def zone(self, name):
+        os.environ["TZ"] = name
+        time.tzset()
+
+    def test_now_and_session_ignore_machine_zone(self):
+        opening = dt.datetime(2026, 12, 29, 1, 30, 5, tzinfo=dt.timezone.utc)  # 北京 9:30:05，美东前一晚 20:30:05
+        for name in ("America/New_York", "Asia/Shanghai", "UTC"):
+            self.zone(name)
+            with mock.patch.object(C._dt, "datetime", wraps=dt.datetime) as clock:
+                clock.now = lambda tz=None: opening.astimezone(tz)
+                now = C.now()
+            self.assertEqual(now, dt.datetime(2026, 12, 29, 9, 30, 5))
+            self.assertTrue(C.active(now))
+            self.assertFalse(C.active(now - dt.timedelta(minutes=1)))
+
+    def test_card_shows_local_time(self):
+        self.zone("America/New_York")
+        self.assertEqual(C.both_clocks("2026-12-29 09:30:05"), "北京时间 2026-12-29 09:30:05（本地 12-28 20:30 EST）")
+        self.assertEqual(C.both_clocks("2026-07-01 09:30:05"), "北京时间 2026-07-01 09:30:05（本地 06-30 21:30 EDT）")
+        self.zone("Asia/Shanghai")
+        self.assertEqual(C.both_clocks("2026-12-29 09:30:05"), "北京时间 2026-12-29 09:30:05")
 
 
 class LiveTest(unittest.TestCase):

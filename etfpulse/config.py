@@ -76,6 +76,14 @@ def stamp(t: _dt.datetime) -> str:
     return t.strftime("%Y-%m-%d %H:%M:%S")
 
 
+def both_clocks(s: str) -> str:
+    """给人看的时间：北京时间，本机不在东八区时再附上本机时间（夏令时由系统处理）。"""
+    t = parse_stamp(s).replace(tzinfo=CN)
+    local = t.astimezone()
+    text = "北京时间 " + s
+    return text if local.utcoffset() == t.utcoffset() else text + local.strftime("（本地 %m-%d %H:%M %Z）")
+
+
 def parse_stamp(s: str) -> _dt.datetime:
     return _dt.datetime.strptime(s, "%Y-%m-%d %H:%M:%S")
 

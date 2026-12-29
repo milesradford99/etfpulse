@@ -45,7 +45,8 @@ async function poll() {
 function renderStatus() {
   const s = state;
   let html = s.active ? '<span class="live">● 盘中</span> ' : '休市 ';
-  html += s.updated ? '更新于 ' + esc(s.updated.slice(11)) : '正在加载…';
+  html += s.updated ? '更新于北京时间 ' + esc(s.updated.slice(11)) : '正在加载…';
+  if (new Date().getTimezoneOffset() !== -480) html += '（本地 ' + new Date(s.updated ? s.updated.replace(' ', 'T') + '+08:00' : Date.now()).toLocaleTimeString('zh-CN', {hour: '2-digit', minute: '2-digit', hour12: false}) + '）';
   if (s.loading) html += ' · 首次加载历史数据中';
   if (s.error) html += ' · <span class="err">' + esc(s.error) + '</span>';
   if (s.push.feishu) html += s.push.error ? ' · <span class="err">飞书推送失败：' + esc(s.push.error) + '</span>' : ' · 飞书已配置';

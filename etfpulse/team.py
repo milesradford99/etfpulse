@@ -121,7 +121,7 @@ def surge_event(s: Surge, trend: Optional[float], reached: int, now: dt.datetime
             "side": {1: "买入", -1: "卖出", 0: "方向不明"}[way],
             "detail": "\n".join(lines), "alert": True,
             "review": C.sec(now) // 60 - s.last > FRESH_MINUTES,
-            "card": {"fields": [["当天累计放量", yi(s.total)], ["截至", asof], ["放量时价格", price],
+            "card": {"fields": [["当天累计放量", yi(s.total)], ["截至（北京时间）", asof], ["放量时价格", price],
                                 ["近 %d 日已确认" % TREND_DAYS, "数据不足" if trend is None else signed_yi(trend)]],
                      "title": "放量最多的 ETF",
                      "rows": [[C.name(c), yi(a), sign(g)] for c, (a, g) in top],

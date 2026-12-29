@@ -12,6 +12,7 @@ import threading
 import time
 from typing import List, Optional
 
+from . import config as C
 from . import net
 
 RETRY_AFTER = (3, 15, 60)  # 秒
@@ -35,7 +36,7 @@ def card(e: dict) -> dict:
         elements += [{"tag": "hr"}, {"tag": "markdown", "content": "**%s**\n" % c["title"] + "\n".join(
             "%s　%s" % (name, font[way] % value) for name, value, way in c["rows"])}]
     elements.append({"tag": "note", "elements": [
-        {"tag": "plain_text", "content": "%s\netfpulse · %s" % (c["note"], e["time"])}]})
+        {"tag": "plain_text", "content": "%s\n%s · etfpulse" % (c["note"], C.both_clocks(e["time"]))}]})
     return {"config": {"wide_screen_mode": True}, "elements": elements,
             "header": {"template": color, "title": {"tag": "plain_text", "content": title}}}
 
