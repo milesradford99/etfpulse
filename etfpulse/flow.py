@@ -31,6 +31,8 @@ Volumes = Dict[int, float]       # 分钟编号 -> 成交量（基准只需要�
 class Bar(NamedTuple):
     volume: float
     amount: float
+    open: float = 0.0
+    close: float = 0.0
 
 
 @dataclass
@@ -73,7 +75,7 @@ def parse_minutes(text: str, scale: int, now: dt.datetime) -> Dict[int, Bars]:
             continue
         if vol > 0 and amt > 0 and not (l * 0.995 - 0.002 <= amt / vol <= h * 1.005 + 0.002):
             continue
-        out.setdefault(di, {})[minute] = Bar(vol, amt)
+        out.setdefault(di, {})[minute] = Bar(vol, amt, o, c)
     return out
 
 
@@ -163,7 +165,8 @@ class DayData:
             if C.grid(m, 5) and m not in self.five and m <= self.last_one \
                     and all(i in self.one for i in range(m - 4, m + 1)):
                 parts = [self.one[i] for i in range(m - 4, m + 1)]
-                self.five[m] = Bar(sum(b.volume for b in parts), sum(b.amount for b in parts))
+                self.five[m] = Bar(sum(b.volume for b in parts), sum(b.amount for b in parts),
+                                   parts[0].open, parts[-1].close)
                 self.last_five = max(self.last_five, m)
 
 

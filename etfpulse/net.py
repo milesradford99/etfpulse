@@ -1,7 +1,8 @@
-"""唯一的联网出口：只允许 https 访问白名单里的行情域名。"""
+"""唯一的联网出口：只允许 https 访问白名单里的域名。行情用 get，推送用 post_json。"""
 from __future__ import annotations
 
 import gzip
+import json
 import ssl
 import threading
 import urllib.error
@@ -10,11 +11,14 @@ import urllib.request
 
 HOSTS = {
     "hq.sinajs.cn", "quotes.sina.cn", "qt.gtimg.cn", "web.ifzq.gtimg.cn",
-    "stock.gtimg.cn", "www.csindex.com.cn",
+    "stock.gtimg.cn", "www.csindex.com.cn", "query.sse.com.cn", "www.szse.cn",
 }
+PUSH_HOSTS = {"open.feishu.cn", "open.larksuite.com"}
 SINA_REF = "https://finance.sina.com.cn/"
 QQ_REF = "https://gu.qq.com/"
 CSI_REF = "https://www.csindex.com.cn/"
+SSE_REF = "https://www.sse.com.cn/"
+SZSE_REF = "https://www.szse.cn/"
 MAX_BYTES = 4 * 1024 * 1024
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
@@ -75,6 +79,24 @@ def get(url: str, referer: str = "", encoding: str = "utf-8", timeout: float = 6
     if gz:
         body = gzip.decompress(body)
     return body.decode(encoding, errors="replace")
+
+
+def post_json(url: str, data: dict, timeout: float = 10.0) -> dict:
+    """推送消息。出错信息里不带地址，因为 webhook 地址本身就是密钥。"""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https" or parts.hostname not in PUSH_HOSTS or parts.username or parts.port not in (None, 443):
+        raise FetchError("不支持的推送地址，应以 https://open.feishu.cn/ 开头")
+    req = urllib.request.Request(url, data=json.dumps(data, ensure_ascii=False).encode("utf-8"),
+                                 headers={"Content-Type": "application/json; charset=utf-8"})
+    try:
+        with _opener().open(req, timeout=timeout) as resp:
+            return json.loads(resp.read(65536))
+    except urllib.error.HTTPError as e:
+        raise FetchError("HTTP %d" % e.code) from None
+    except (urllib.error.URLError, OSError) as e:
+        raise FetchError(str(getattr(e, "reason", e))) from None
+    except ValueError:
+        raise FetchError("返回内容不是 JSON") from None
 
 
 def jsonp_body(text: str) -> str:

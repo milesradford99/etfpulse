@@ -2,7 +2,9 @@ import http.client
 import json
 import threading
 import unittest
+from unittest import mock
 
+from etfpulse import server
 from etfpulse.server import serve
 
 
@@ -28,6 +30,9 @@ class FakeEngine:
 
     def set_notify(self, on):
         self.notify = on
+
+    def test_notify(self):
+        return True
 
 
 class ServerTest(unittest.TestCase):
@@ -56,7 +61,7 @@ class ServerTest(unittest.TestCase):
     def test_state(self):
         status, data, _ = self.req("GET", "/api/state")
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(data), {"ok": True})
+        self.assertEqual(json.loads(data), {"ok": True, "readonly": False})
 
     def test_static(self):
         status, data, r = self.req("GET", "/")
@@ -76,6 +81,24 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.engine.refreshed, 1)
         self.req("POST", "/api/notify", {"X-Etfpulse": "1", "Content-Type": "application/json"}, b'{"on": false}')
         self.assertIs(self.engine.notify, False)
+
+    def test_public_host_is_readonly(self):
+        # macOS 默认只有 127.0.0.1 这一个回环地址，所以改名单来模拟“对外监听”，不真的对外开端口
+        with mock.patch.object(server, "LOCAL", ()):
+            httpd = serve(self.engine, 0)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        c = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=5)
+        self.addCleanup(c.close)
+        c.request("GET", "/api/state", headers={"Host": "etf.lan"})
+        r = c.getresponse()
+        self.assertEqual((r.status, json.loads(r.read())["readonly"]), (200, True))
+        for path in ("/api/notify", "/api/refresh", "/api/test-notify"):
+            c.request("POST", path, body=b"{}", headers={"X-Etfpulse": "1"})
+            r = c.getresponse()
+            r.read()
+            self.assertEqual(r.status, 403)
 
     def test_input_validation(self):
         self.assertEqual(json.loads(self.req("GET", "/api/bars?code=../x")[1]), [])

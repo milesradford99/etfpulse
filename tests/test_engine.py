@@ -186,7 +186,7 @@ class CliTest(unittest.TestCase):
         calls = []
 
         class FakeEngine:
-            def __init__(self, folder):
+            def __init__(self, folder, **options):
                 self.folder = folder
 
             def set_notify(self, on, persist=True):
@@ -208,7 +208,7 @@ class CliTest(unittest.TestCase):
                 pass
 
         with mock.patch.object(engine_mod, "Engine", FakeEngine), \
-                mock.patch("etfpulse.server.serve", lambda engine, port: FakeServer()):
+                mock.patch("etfpulse.server.serve", lambda engine, port, host: FakeServer()):
             rc = cli.main(["--no-notify", "--no-browser", "--port", "0", "--data-dir", "/tmp/x"])
         self.assertEqual(rc, 0)
         self.assertEqual(calls, [(False, False)])
