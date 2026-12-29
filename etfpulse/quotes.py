@@ -111,8 +111,12 @@ def parse_csi(code: str, text: str) -> Quote:
                  float(last["high"]), float(last["low"]), float(head.get("tradingVol") or 0)).check()
 
 
+def sina_text() -> str:
+    return net.get("https://hq.sinajs.cn/list=" + ",".join(SYMBOLS), net.SINA_REF, "gb18030")
+
+
 def fetch_sina() -> Dict[str, Quote]:
-    return parse_sina(net.get("https://hq.sinajs.cn/list=" + ",".join(SYMBOLS), net.SINA_REF, "gb18030"))
+    return parse_sina(sina_text())
 
 
 def fetch_qq() -> Dict[str, Quote]:

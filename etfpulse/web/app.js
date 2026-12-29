@@ -156,7 +156,7 @@ async function renderEvents() {
     const open = openEvents.has(id);
     return '<li class="' + (e.alert ? 'alert' : '') + '"><div class="row" data-id="' + esc(id) + '" role="button" tabindex="0" aria-expanded="' + open + '">' +
       '<span class="t">' + esc(e.time.slice(11, 19)) + '</span><span>' + esc(e.name) + '</span>' +
-      '<span class="k ' + (/买/.test(e.side) ? 'up' : /卖/.test(e.side) ? 'down' : '') + '">' + esc(e.kind) + (e.side && e.group !== 'team' ? ' · ' + esc(e.side) : '') + '</span>' +
+      '<span class="k ' + (/买|强/.test(e.side) ? 'up' : /卖|弱/.test(e.side) ? 'down' : '') + '">' + esc(e.kind) + (e.side && e.group !== 'team' ? ' · ' + esc(e.side) : '') + '</span>' +
       (e.alert ? '<span class="tag" style="color:var(--up)">重点</span>' : '') + (e.review ? '<span class="tag">复盘</span>' : '') +
       '<span class="amt">' + (e.amount ? cash(e.amount) : esc(e.detail.split('，')[0])) + '</span></div>' +
       (open ? '<pre>' + esc(e.detail) + '</pre>' : '') + '</li>';

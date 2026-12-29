@@ -1,4 +1,4 @@
-"""飞书推送：群里“自定义机器人”的 webhook。只推国家队动向，其余信号留在网页上看。
+"""飞书推送：群里“自定义机器人”的 webhook。只推国家队动向和开盘竞价小结，其余信号留在网页上看。
 
 地址和签名密钥只从环境变量读，不写进数据目录、日志和网页接口。
 """
@@ -25,9 +25,12 @@ def signature(secret: str, timestamp: int) -> str:
 
 def card(e: dict) -> dict:
     # 沿用 A 股习惯：红色买入、绿色卖出
-    color = {"买入": "red", "卖出": "green"}.get(e.get("side", ""), "orange")
+    color = {"买入": "red", "卖出": "green", "偏强": "red", "偏弱": "green"}.get(e.get("side", ""), "orange")
     stage = "盘中" if not e.get("day") else "已确认（沪市）" if e.get("partial") else "已确认"
     title = "%s｜国家队动向 · %s %.0f 亿元" % (stage, e["kind"], e.get("amount", 0) / 1e8)
+    if e.get("group") == "auction":
+        title = "开盘竞价｜宽基 ETF · %s %s" % (e["kind"], C.cash(e["amount"]))
+        color = color if e.get("side") else "blue"
     c = e["card"]
     elements = [{"tag": "div", "fields": [
         {"is_short": True, "text": {"tag": "lark_md", "content": "**%s**\n%s" % (k, v)}} for k, v in c["fields"]]}]
@@ -86,7 +89,7 @@ class Feishu:
 
     def batch(self, events: List[dict]) -> None:
         """在单独的线程里发送，重试不拖慢行情任务。"""
-        self.push([card(e) for e in events if e.get("group") == "team"])
+        self.push([card(e) for e in events if e.get("group") in ("team", "auction")])
 
     def push(self, cards: List[dict]) -> None:
         if cards:

@@ -6,6 +6,7 @@
 - ETF 分钟线：盘中每分钟第 14 秒（上一根线已走完）；开盘、午后和首次启动时重建基准。
 - ETF 成交明细：盘中每 45 秒。
 - ETF 实时累计量（国家队提醒用）：盘中每 5 秒，一次请求取全部；连续 3 分钟取不到就提醒行情中断。
+- 开盘竞价：9:20–9:30 每 5 秒，9:25 撮合后发一条小结。
 - ETF 份额：缺最近交易日的数据时，每 10 分钟查一次（盘中 30 分钟）；不缺就不联网。
 
 省电模式（low_power）：报价 20 秒；不抓成交明细。
@@ -22,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Dict, List, Optional
 
 from . import config as C
-from . import daily, flow, intraday, notify, prints, quotes, team
+from . import auction, daily, flow, intraday, notify, prints, quotes, team
 from .feishu import Feishu, outage_card
 from .index_signals import IndexTracker, close_to
 from .levels import Series
@@ -47,6 +48,7 @@ class Engine:
         self.flow = flow.MinuteFlow(folder)
         self.shares = team.Shares(folder)
         self.live = team.Live()
+        self.auction = auction.Auction(folder)
         self.reached = ("", 0)  # (日期, 已提醒到的档位)
         self.live_ok = 0.0       # 最近一次拿到实时报价的时间
         self.outage = False
@@ -54,8 +56,8 @@ class Engine:
         self.histories: Dict[str, Series] = {}
         self.quotes: Dict[str, quotes.Quote] = {}
         self.charts: Dict[str, dict] = {}
-        self.busy = [False] * 6
-        self.due = [0.0] * 6
+        self.busy = [False] * 7
+        self.due = [0.0] * 7
         self.phase = ""
         self.closed: Optional[dt.date] = None  # 休市的工作日
         self.daily_kind = ""
@@ -192,6 +194,9 @@ class Engine:
         if live and t >= self.due[5] and not self.busy[5]:
             self.due[5] = t + 5
             self._run(5, self._watch)
+        if now.weekday() < 5 and dt.time(9, 20) <= now.time() < dt.time(9, 30) and t >= self.due[6] and not self.busy[6]:
+            self.due[6] = t + 5
+            self._run(6, self._auction)
 
     # ---------- 任务 ----------
 
@@ -316,6 +321,27 @@ class Engine:
                 text = "已超过 3 分钟没有拿到实时报价，恢复前不会有盘中提醒。" if down else "实时报价已恢复，继续监测。"
                 self.feishu.push([outage_card("%s\n%s" % (C.both_clocks(C.stamp(now)), text), ok=not down)])
 
+    def _auction(self) -> None:
+        now = C.now()
+        today = now.date().isoformat()
+        with self.lock:
+            if any(e["code"] == "竞价" and e["time"].startswith(today) for e in self.events):
+                return
+        self.auction.feed(quotes.sina_text(), now)
+        if not self.auction.loaded and self.auction.books:  # 有当天的盘口才说明今天开市
+            self.auction.load_history(now.date())
+            self.auction.loaded = True
+        now = C.now()
+        # 个别小 ETF 竞价可能没有成交，所以最多等到 9:26
+        if now.time() < dt.time(9, 25, 5) or (len(self.auction.done) < len(C.ETF_CODES) and now.time() < dt.time(9, 26)):
+            return
+        if not self.auction.loaded:
+            self.auction.load_history(now.date())
+            self.auction.loaded = True
+        event = self.auction.event(now)
+        if event:
+            self._accept([event], "auction")
+
     def _team_alarm(self, now: dt.datetime) -> None:
         today = now.date().isoformat()
         with self.lock:
@@ -415,7 +441,7 @@ class Engine:
                     continue
                 self.known.add(self._key(e))
                 e["group"] = group
-                e["name"] = "多只 ETF" if e["code"] == "组合" else "宽基 ETF" if e["code"] == "国家队" else C.name(e["code"])
+                e["name"] = "多只 ETF" if e["code"] == "组合" else "宽基 ETF" if e["code"] in ("国家队", "竞价") else C.name(e["code"])
                 e.setdefault("side", "")
                 try:
                     t = C.parse_stamp(e["time"])

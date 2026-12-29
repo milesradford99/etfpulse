@@ -8,4 +8,4 @@
 - 联网只能经过 `net.get`（行情）和 `net.post_json`（推送），新域名要先加进 `net.HOSTS` / `net.PUSH_HOSTS` 白名单。
 - 飞书 webhook 和密钥只从环境变量读，不能出现在日志、数据目录和网页接口里。
 - 网页对外监听时没有鉴权，所以只读；新增会改状态的接口要保持这一点。
-- 信号阈值写在 `team.py`、`flow.py`、`prints.py`、`index_signals.py`，改动要同步更新 README 和界面“说明”页。
+- 信号阈值写在 `team.py`、`auction.py`、`flow.py`、`prints.py`、`index_signals.py`，改动要同步更新 README 和界面“说明”页。
