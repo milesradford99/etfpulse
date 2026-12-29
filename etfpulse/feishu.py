@@ -27,10 +27,25 @@ def card(e: dict) -> dict:
     color = {"买入": "red", "卖出": "green"}.get(e.get("side", ""), "orange")
     stage = "盘中" if not e.get("day") else "已确认（沪市）" if e.get("partial") else "已确认"
     title = "%s｜国家队动向 · %s %.0f 亿元" % (stage, e["kind"], e.get("amount", 0) / 1e8)
+    c = e["card"]
+    elements = [{"tag": "div", "fields": [
+        {"is_short": True, "text": {"tag": "lark_md", "content": "**%s**\n%s" % (k, v)}} for k, v in c["fields"]]}]
+    if c["rows"]:
+        font = {1: "<font color='red'>%s</font>", -1: "<font color='green'>%s</font>", 0: "%s"}
+        elements += [{"tag": "hr"}, {"tag": "markdown", "content": "**%s**\n" % c["title"] + "\n".join(
+            "%s　%s" % (name, font[way] % value) for name, value, way in c["rows"])}]
+    elements.append({"tag": "note", "elements": [
+        {"tag": "plain_text", "content": "%s\netfpulse · %s" % (c["note"], e["time"])}]})
+    return {"config": {"wide_screen_mode": True}, "elements": elements,
+            "header": {"template": color, "title": {"tag": "plain_text", "content": title}}}
+
+
+def outage_card(text: str, ok: bool) -> dict:
     return {"config": {"wide_screen_mode": True},
-            "header": {"template": color, "title": {"tag": "plain_text", "content": title}},
-            "elements": [{"tag": "div", "text": {"tag": "plain_text", "content": e["detail"]}},
-                         {"tag": "note", "elements": [{"tag": "plain_text", "content": "etfpulse · " + e["time"]}]}]}
+            "header": {"template": "blue" if ok else "grey", "title": {
+                "tag": "plain_text", "content": "国家队动向 · " + ("行情已恢复" if ok else "行情中断")}},
+            "elements": [{"tag": "div", "text": {"tag": "plain_text", "content": text}},
+                         {"tag": "note", "elements": [{"tag": "plain_text", "content": "etfpulse"}]}]}
 
 
 class Feishu:
@@ -70,7 +85,9 @@ class Feishu:
 
     def batch(self, events: List[dict]) -> None:
         """在单独的线程里发送，重试不拖慢行情任务。"""
-        cards = [card(e) for e in events if e.get("group") == "team"]
+        self.push([card(e) for e in events if e.get("group") == "team"])
+
+    def push(self, cards: List[dict]) -> None:
         if cards:
             threading.Thread(target=lambda: [self.send({"msg_type": "interactive", "card": c}) for c in cards],
                              name="etfpulse-feishu", daemon=True).start()

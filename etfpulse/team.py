@@ -2,7 +2,7 @@
 
 没有任何公开渠道实时披露国家队的买卖，这里给的是两级证据：
 - 盘中（疑似）：把 22 只 ETF 当天所有“5 分钟放量”（门槛同 flow.py）的成交额累加，
-  累计越过 100 / 200 / 400 / 800 亿元时各记一次。
+  累计越过 100 / 200 / 400 / 800 亿元时各记一次。正在走的这一根用实时报价累计（见 Live），不等它走完。
 - 收盘后（确认）：当日份额 − 上一交易日份额，乘以收盘价，得到净申购 / 净赎回金额。
   份额是交易所的清算数据，但不披露申购人，所以仍是“全市场净申赎”，不等于国家队一家。
 
@@ -18,6 +18,7 @@ from typing import Callable, Dict, List, NamedTuple, Optional
 
 from . import config as C
 from . import flow, net
+from .quotes import Quote
 
 LEVELS = (100, 200, 400, 800)  # 亿元
 TREND_DAYS = 3
@@ -37,6 +38,36 @@ def yi(v: float) -> str:
 
 # ---------- 盘中 ----------
 
+class Live:
+    """用实时报价的当日累计量，算出正在走的 5 分钟线已经成交了多少。
+
+    每根线从“开始后的第一次报价”起算，所以只会少算、不会多算：
+    它一旦达到放量门槛，走完的整根线必然也达到，提前提醒不会增加误报。
+    """
+
+    def __init__(self) -> None:
+        self.date: Optional[dt.date] = None
+        self.first: Dict[str, tuple] = {}             # 代码 -> (分钟编号, 起点报价)
+        self.bars: Dict[str, Dict[int, flow.Bar]] = {}  # 正式的分钟线抓到之前先用它
+
+    def feed(self, quotes: Dict[str, Quote], now: dt.datetime) -> int:
+        """返回这次有多少只 ETF 的报价是实时的。"""
+        if self.date != now.date():
+            self.date, self.first, self.bars = now.date(), {}, {}
+        fresh = 0
+        for code, q in quotes.items():
+            if code not in C.TRACKS or not C.recent(q.time, now):
+                continue
+            fresh += 1
+            m = C.sec(q.time) // 300 * 5 + 5
+            if code not in self.first or self.first[code][0] != m:
+                self.first[code] = (m, q)
+            a = self.first[code][1]
+            if q.volume > a.volume:
+                self.bars.setdefault(code, {})[m] = flow.Bar(q.volume - a.volume, q.amount - a.amount, a.price, q.price)
+        return fresh
+
+
 class Surge(NamedTuple):
     total: float                # 累计放量成交额
     signed: float               # 上涨的线记正、下跌的线记负
@@ -44,12 +75,14 @@ class Surge(NamedTuple):
     funds: Dict[str, List[float]]  # 代码 -> [成交额, 带方向的成交额]
 
 
-def surge(funds: Dict[str, flow.DayData]) -> Surge:
+def surge(funds: Dict[str, flow.DayData], live: Optional[Live] = None) -> Surge:
     total = signed = 0.0
     last = 0
     by: Dict[str, List[float]] = {}
     for code, d in funds.items():
-        for m, bar in list(d.five.items()):  # 抓取线程可能正在写
+        bars = dict(live.bars.get(code, {})) if live else {}
+        bars.update(d.five)  # 正式的分钟线优先
+        for m, bar in bars.items():
             if bar.amount < 3e7 or flow.ratio(bar, d.five_ref, m, 5) < 2.5:
                 continue
             s = sign(bar.close - bar.open) * bar.amount
@@ -77,7 +110,8 @@ def surge_event(s: Surge, trend: Optional[float], reached: int, now: dt.datetime
         return None
     way = direction(s.signed, trend)
     price = "偏涨" if s.signed > 0 else "偏跌" if s.signed < 0 else "涨跌相抵"
-    lines = ["截至 %s，宽基 ETF 当天累计异常放量 %s（越过 %d 亿元）" % (C.hm(s.last * 60), yi(s.total), level),
+    asof = C.hm(min(s.last * 60, C.sec(now)))
+    lines = ["截至 %s，宽基 ETF 当天累计异常放量 %s（越过 %d 亿元）" % (asof, yi(s.total), level),
              "放量时价格%s；%s" % (price, trend_text(trend))]
     top = sorted(s.funds.items(), key=lambda x: -x[1][0])[:5]
     lines += ["%s %s　%s%s" % (c, C.name(c), yi(a), "　涨" if g > 0 else "　跌" if g < 0 else "") for c, (a, g) in top]
@@ -86,7 +120,16 @@ def surge_event(s: Surge, trend: Optional[float], reached: int, now: dt.datetime
             "kind": {1: "疑似买入", -1: "疑似卖出", 0: "大额异动"}[way],
             "side": {1: "买入", -1: "卖出", 0: "方向不明"}[way],
             "detail": "\n".join(lines), "alert": True,
-            "review": C.sec(now) // 60 - s.last > FRESH_MINUTES}
+            "review": C.sec(now) // 60 - s.last > FRESH_MINUTES,
+            "card": {"fields": [["当天累计放量", yi(s.total)], ["截至", asof], ["放量时价格", price],
+                                ["近 %d 日已确认" % TREND_DAYS, "数据不足" if trend is None else signed_yi(trend)]],
+                     "title": "放量最多的 ETF",
+                     "rows": [[C.name(c), yi(a), sign(g)] for c, (a, g) in top],
+                     "note": lines[-1]}}
+
+
+def signed_yi(v: float) -> str:
+    return "净%s %s" % ("申购" if v >= 0 else "赎回", yi(v))
 
 
 def trend_text(trend: Optional[float]) -> str:
@@ -111,7 +154,7 @@ def parse_szse(text: str, code: str) -> Dict[str, float]:
     out = {}
     for r in json.loads(text)[0]["data"]:
         v = float(r["current_size"].replace(",", ""))
-        if r["fund_code"] == code and v > 0:
+        if r["fund_code"].strip() == code and v > 0:  # 有的行代码后面带空格
             out[r["size_date"]] = v * 1e4
     return out
 
@@ -253,6 +296,14 @@ def confirm_event(d: dict, days: List[dict], now: dt.datetime) -> dict:
     if d["complete"] and d["missing"]:
         lines.append("疑似份额拆分，未计入 %d 只：%s" % (len(d["missing"]), "、".join(C.name(c) for c in d["missing"])))
     lines.append("交易所份额 × 收盘价估算；交易所不披露申购人，不等于国家队一家的买卖。")
-    return {"time": C.stamp(now), "code": "国家队", "kind": "份额" + word, "side": "买入" if buy else "卖出",
+    fields = [["交易日", d["date"]], ["合计", signed_yi(total)],
+              ["范围", "两市 %d 只" % len(x) if d["complete"] else "沪市 %d 只，深市待公布" % len(x)]]
+    if past:
+        fields.append(["前一日（同口径）", signed_yi(past[0][1])])
+    moves = sorted(((c, v) for c, v in x.items() if abs(v) >= 1e8), key=lambda i: -abs(i[1]))[:8]
+    note = lines[-1] if not (d["complete"] and d["missing"]) else lines[-2] + "。" + lines[-1]
+    return {"card": {"fields": fields, "title": "变动最大的 ETF", "note": note,
+                     "rows": [[C.name(c), signed_yi(v), sign(v)] for c, v in moves]},
+            "time": C.stamp(now), "code": "国家队", "kind": "份额" + word, "side": "买入" if buy else "卖出",
             "amount": round(abs(total), 2), "detail": "\n".join(lines), "alert": True, "day": d["date"],
             "partial": not d["complete"]}

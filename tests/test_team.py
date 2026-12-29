@@ -9,6 +9,7 @@ from etfpulse import config as C
 from etfpulse import engine as engine_mod
 from etfpulse import feishu, net, team
 from etfpulse.flow import Bar, Base, DayData
+from etfpulse.quotes import Quote
 
 DAYS = ["2026-12-%02d" % d for d in (9, 10, 11, 14, 15, 16)]
 
@@ -23,6 +24,10 @@ def day_data(bars):
 
 def sse_row(code, day, wan):
     return {"STAT_DATE": day, "SEC_CODE": code, "TOT_VOL": str(wan)}
+
+
+def quote(t, volume, amount, price=4.0):
+    return Quote("510300", "测试", t, price, 4.0, 4.0, 4.1, 3.9, volume, amount)
 
 
 class FakeExchanges:
@@ -77,6 +82,28 @@ class SurgeTest(unittest.TestCase):
         self.assertTrue(team.surge_event(s, 1, 0, self.now)["review"])
 
 
+class LiveTest(unittest.TestCase):
+    def test_partial_bar_never_overcounts_and_official_bar_wins(self):
+        live = team.Live()
+        t = dt.datetime(2026, 12, 16, 10, 19, 58)
+        live.feed({"510300": quote(t, 100e6, 4e8)}, t)
+        t += dt.timedelta(seconds=5)   # 10:20:03 才看到新一根的起点，之前那几秒不算
+        live.feed({"510300": quote(t, 110e6, 44e7)}, t)
+        t += dt.timedelta(seconds=60)
+        live.feed({"510300": quote(t, 115e6, 46e7, 4.02)}, t)
+        self.assertEqual(live.bars["510300"], {625: Bar(5e6, 2e7, 4.0, 4.02)})
+        live.bars["510300"][625] = Bar(5e6, 50e8, 4.0, 4.02)
+        self.assertEqual(team.surge({"510300": day_data({})}, live).total, 50e8)
+        self.assertEqual(team.surge({"510300": day_data({625: (6, 60e8, 1)})}, live).total, 60e8)
+        live.feed({}, t + dt.timedelta(days=1))
+        self.assertEqual(live.bars, {})
+
+    def test_stale_quote_ignored(self):
+        live = team.Live()
+        t = dt.datetime(2026, 12, 16, 10, 20, 0)
+        self.assertEqual(live.feed({"510300": quote(t, 1e6, 4e6)}, t + dt.timedelta(minutes=2)), 0)
+
+
 class ParseTest(unittest.TestCase):
     """2026-12-25 两家交易所的真实返回（只留用到的部分）。"""
 
@@ -90,8 +117,10 @@ class ParseTest(unittest.TestCase):
 
     def test_szse(self):
         text = ('[{"metadata":{"pagecount":1},"data":[{"size_date":"2026-12-25","fund_code":"159919",'
-                '"security_short_name":"沪深300ETF嘉实","current_size":"2,125,101.66"}]}]')
-        self.assertEqual(team.parse_szse(text, "159919"), {"2026-12-25": 21251016600.0})
+                '"security_short_name":"沪深300ETF嘉实","current_size":"2,125,101.66"},'
+                '{"size_date":"2026-12-28","fund_code":"159919  ",'  # 真实返回里就带空格
+                '"security_short_name":"沪深300ETF嘉实","current_size":"2,129,781.66"}]}]')
+        self.assertEqual(team.parse_szse(text, "159919"), {"2026-12-25": 21251016600.0, "2026-12-28": 21297816600.0})
         self.assertEqual(team.parse_szse(text, "159915"), {})
 
 
@@ -196,17 +225,42 @@ class EngineTeamTest(unittest.TestCase):
         got = [(x["kind"], x["level"]) for x in self.sent if x["group"] == "team"]
         self.assertEqual(got, [("疑似买入", 100), ("疑似买入", 200)])
 
-    def test_low_power_waits_for_five_minute_bar(self):
-        e = self.engine(low_power=True)
+    def watch(self, e, quotes_by_code):
+        with mock.patch.object(engine_mod.quotes, "fetch_sina", lambda: quotes_by_code), \
+                mock.patch.object(engine_mod.quotes, "fetch_qq", lambda: {}):
+            e._watch()
+
+    def test_alert_before_the_bar_completes(self):
+        e = self.engine()
+        self.shares(e, FakeExchanges(days=DAYS[:-1]))
+        self.clock = dt.datetime(2026, 12, 16, 10, 20, 2)
         e.flow.roll(self.clock)
-        f = e.flow.funds["510300"]
-        f.data = day_data({})
-        f.data.last_five = 620
-        self.assertEqual(e._minute_wait(dt.datetime(2026, 12, 16, 10, 20, 20)), 295)
-        self.assertEqual(e._minute_wait(dt.datetime(2026, 12, 16, 10, 25, 20)), 55)  # 10:25 那根还没出来
+        e.flow.funds["510300"].data = day_data({})
+        self.watch(e, {"510300": quote(self.clock, 1e9, 4e9)})
+        self.clock += dt.timedelta(seconds=30)
+        self.watch(e, {"510300": quote(self.clock, 1e9 + 2.4e6, 4e9 + 120e8, 4.01)})
+        self.assertEqual(self.sent, [])  # 量还没到 2.5 倍
+        self.clock += dt.timedelta(seconds=30)
+        for _ in range(2):
+            self.watch(e, {"510300": quote(self.clock, 1e9 + 2.6e6, 4e9 + 130e8, 4.01)})
+        self.assertEqual([(x["kind"], x["level"], x["time"][11:]) for x in self.sent], [("疑似买入", 100, "10:21:02")])
+        self.assertIn("截至 10:21", self.sent[0]["detail"])
+
+    def test_outage_notice_once_and_recovery(self):
+        f = feishu.Feishu("https://open.feishu.cn/x")
+        pushed = []
+        f.push = lambda cards: pushed.extend(c["header"]["title"]["content"] for c in cards)
+        e = self.engine(feishu=f)
+        e.live_ok = time.time() - 200
+        old = {"510300": quote(self.clock - dt.timedelta(days=1), 1e9, 4e9)}
+        self.watch(e, old)  # 休市日的旧报价不算中断
+        self.assertEqual(pushed, [])
+        self.watch(e, {})
+        self.watch(e, {})
+        self.watch(e, {"510300": quote(self.clock, 1e9, 4e9)})
+        self.assertEqual(pushed, ["国家队动向 · 行情中断", "国家队动向 · 行情已恢复"])
 
     def test_holiday_goes_to_rest(self):
-        from etfpulse.quotes import Quote
         e = self.engine()
         ran = []
         e._run = lambda slot, job: ran.append(slot)
@@ -246,7 +300,8 @@ class FeishuTest(unittest.TestCase):
         f = feishu.Feishu(self.URL)
         sent = []
         f.send = lambda body: sent.append(body)
-        base = {"time": "2026-12-16 10:00:00", "detail": "d", "side": "卖出", "amount": 2e10, "kind": "疑似卖出"}
+        base = {"time": "2026-12-16 10:00:00", "detail": "d", "side": "卖出", "amount": 2e10, "kind": "疑似卖出",
+                "card": {"fields": [["截至", "10:00"]], "title": "放量最多的 ETF", "rows": [["甲", "9.0 亿元", -1]], "note": "n"}}
         f.batch([dict(base, group="etf"), dict(base, group="team")])
         for _ in range(100):
             if sent:
