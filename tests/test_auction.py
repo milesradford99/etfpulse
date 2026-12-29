@@ -50,13 +50,13 @@ class AuctionTest(unittest.TestCase):
 
     def test_judgement(self):
         e = self.summary(1e6)  # 今天每只 404 万
-        self.assertEqual((e["kind"], e["side"]), ("竞价放量高开", "偏强"))
+        self.assertEqual((e["kind"], e["side"]), ("竞价放量，高开", "偏强"))
         e = self.summary(1e6, price="3.960")
-        self.assertEqual((e["kind"], e["side"]), ("竞价放量低开", "偏弱"))
+        self.assertEqual((e["kind"], e["side"]), ("竞价放量，低开", "偏弱"))
         e = self.summary(4e6)
-        self.assertEqual((e["kind"], e["side"]), ("竞价量正常高开", ""))
+        self.assertEqual((e["kind"], e["side"]), ("竞价量正常，高开", ""))
         e = self.summary(1e7, price="4.000")
-        self.assertEqual((e["kind"], e["side"]), ("竞价缩量平开", ""))
+        self.assertEqual((e["kind"], e["side"]), ("竞价缩量，平开", ""))
         self.assertIsNone(self.summary(1e6, time="09:24:59"))
 
     def test_engine_sends_once_a_day(self):
@@ -70,13 +70,21 @@ class AuctionTest(unittest.TestCase):
                 e._auction()
             self.assertEqual(sent, [])
             clock[0] = dt.datetime(2026, 12, 29, 9, 25, 8)
+            partial = "\n".join(matched().split("\n")[1:])
+            with mock.patch.object(engine_mod.quotes, "sina_text", lambda: partial):
+                e._auction()
+                self.assertEqual(sent, [])  # 还差一只，再等几秒
+            clock[0] = dt.datetime(2026, 12, 29, 9, 25, 16)
+            with mock.patch.object(engine_mod.quotes, "sina_text", lambda: partial):
+                e._auction()
+                self.assertEqual(len(sent), 1)
             with mock.patch.object(engine_mod.quotes, "sina_text", matched):
                 e._auction()
                 e._auction()
                 again = engine_mod.Engine(self.dir, notifier=lambda ev: sent.extend(ev))
                 self.addCleanup(again.stop)
                 again._auction()
-        self.assertEqual([(x["kind"], x["group"], x["alert"]) for x in sent], [("竞价高开", "auction", True)])
+        self.assertEqual([(x["kind"], x["group"], x["alert"]) for x in sent], [("竞价，高开", "auction", True)])
         self.assertIn("开盘竞价｜宽基 ETF", feishu.card(sent[0])["header"]["title"]["content"])
 
 

@@ -332,8 +332,8 @@ class Engine:
             self.auction.load_history(now.date())
             self.auction.loaded = True
         now = C.now()
-        # 个别小 ETF 竞价可能没有成交，所以最多等到 9:26
-        if now.time() < dt.time(9, 25, 5) or (len(self.auction.done) < len(C.ETF_CODES) and now.time() < dt.time(9, 26)):
+        # 个别小 ETF 竞价可能没有成交，所以最多等到 9:25:15
+        if now.time() < dt.time(9, 25, 5) or (len(self.auction.done) < len(C.ETF_CODES) and now.time() < dt.time(9, 25, 15)):
             return
         if not self.auction.loaded:
             self.auction.load_history(now.date())

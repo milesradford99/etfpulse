@@ -110,7 +110,7 @@ class Auction:
         gap = sum(q.amount * (q.price / q.prev - 1) for q in self.done.values()) / total
         way = 1 if gap >= GAP else -1 if gap <= -GAP else 0
         size = "竞价" if times is None else "竞价放量" if times >= HOT else "竞价缩量" if times <= COLD else "竞价量正常"
-        kind = size + {1: "高开", -1: "低开", 0: "平开"}[way]
+        kind = size + "，" + {1: "高开", -1: "低开", 0: "平开"}[way]
         hot = times is not None and times >= HOT
         up = sum(1 for q in self.done.values() if q.price > q.prev)
         down = sum(1 for q in self.done.values() if q.price < q.prev)
