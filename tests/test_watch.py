@@ -209,6 +209,19 @@ class WatcherTest(unittest.TestCase):
         again = watch.Watcher(self.dir.name)                       # 重启后不重复
         self.assertEqual(self.step(again), [])
 
+    def test_many_items_after_late_start(self):
+        """每轮只准备 6 只的历史数据，后备好的也要算复盘；盘后启动时等备齐才发小结。"""
+        codes = ["sh6000%02d" % i for i in range(10, 24)]
+        self.price = {c: 103.2 for c in codes}
+        w = self.watcher(*codes)
+        events = w.poll(self.now) + self.step(w) + self.step(w) + self.step(w)
+        self.assertEqual({e["code"] for e in events}, set(codes))
+        self.assertEqual({e["review"] for e in events}, {True})
+        self.now = dt.datetime(2026, 12, 16, 15, 4)
+        w = watch.Watcher(self.dir.name)
+        self.assertEqual([len(w.poll(self.now)) for _ in range(4)], [0, 0, 1, 0])
+        self.assertTrue(all(w.shot(c, []).atr for c in codes))
+
     def test_halt_and_resume(self):
         w = self.watcher(SH, alerts="key")
         w.poll(self.now)

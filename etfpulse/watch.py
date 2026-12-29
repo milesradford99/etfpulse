@@ -294,7 +294,9 @@ class Watcher:
                 got = {c: t for c, t in ticks.items() if market.market_of(c).key == key}
                 if got and phases[key] == "open":
                     events += self._session(m, got, now)
-                elif got and phases[key] == "settle":
+                elif got and phases[key] == "settle" and not any(
+                        self._stale(c, "settle", market.local(m, now).date().isoformat()) and time.time() >= self.retry.get(c, 0)
+                        for c in got):      # 刚启动时等历史数据备齐再发小结；取失败的不等
                     events += self._close(m, got, now)
         if events:
             self._save("watch-state.json", self.state)
@@ -321,7 +323,8 @@ class Watcher:
             if item is None:
                 continue
             first = (c, day) not in self.seen
-            self.seen.add((c, day))
+            if self.day.get(c) == day:      # 历史数据备好后才算看过，免得把早已成立的状态当成刚发生
+                self.seen.add((c, day))
             fired = self._fired(c, day)
             if t.halted != (c in self.state["halted"]):
                 (self.state["halted"].append if t.halted else self.state["halted"].remove)(c)
