@@ -1,7 +1,10 @@
 #!/bin/bash
 # 更新并重启 etfpulse 服务：拉代码 → 跑测试 → 重启 → 检查网页。失败时退回原来的版本。
 # 用法：deploy/update.sh [分支名]，不写则留在当前分支。
+# etfpulse 不是由 systemd 单元 etfpulse.service 运行时（例如由 Team Harness 托管），只更新代码，不重启。
 set -Eeuo pipefail
+
+by_systemd() { systemctl --user is-active -q etfpulse; }
 
 install_unit() {
   install -m 644 deploy/etfpulse.service ~/.config/systemd/user/etfpulse.service
@@ -23,8 +26,10 @@ rollback() {
   echo "更新失败，退回 ${old:0:7}。"
   git switch -q "$old_branch"
   git reset -q --hard "$old"
-  install_unit
-  systemctl --user restart etfpulse
+  if $restart; then
+    install_unit
+    systemctl --user restart etfpulse
+  fi
   exit 1
 }
 
@@ -37,14 +42,19 @@ main() {
   fi
   old_branch=$(git symbolic-ref --short HEAD)
   old=$(git rev-parse HEAD)
+  if by_systemd; then restart=true; else restart=false; fi
   git fetch -q origin
   trap rollback ERR
   git switch -q "${1:-$old_branch}"
   git merge -q --ff-only "origin/$(git symbolic-ref --short HEAD)"
   python3 -m unittest discover -s tests -t tests 2>&1 | tail -3
-  install_unit
-  systemctl --user restart etfpulse
-  healthy
+  if $restart; then
+    install_unit
+    systemctl --user restart etfpulse
+    healthy
+  else
+    echo "代码已更新，但 etfpulse.service 没在运行，请到托管它的地方重启才会生效。"
+  fi
   echo "已更新：${old:0:7} → $(git rev-parse --short HEAD)（$(git symbolic-ref --short HEAD)）"
   exit 0
 }
