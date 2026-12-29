@@ -84,6 +84,8 @@ class MarketTest(unittest.TestCase):
         line = [x for x in text.split(";") if "sh601857" in x][0].split("~")
         line[40] = "S"
         self.assertTrue(market.parse_ticks("~".join(line) + ";")["sh601857"].halted)
+        named = text.replace("~苹果~", "~标普500ETF-Vanguard~")
+        self.assertEqual(market.parse_ticks(named)["usAAPL"].name, "标普500ETF")
         self.assertEqual(market.parse_ticks('v_usZZZZ="";v_pv_none_match="1";'), {})
 
     def test_hong_kong_uses_real_time_feed(self):

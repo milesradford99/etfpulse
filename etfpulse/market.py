@@ -133,7 +133,8 @@ def parse_ticks(text: str) -> Dict[str, Tick]:
                 continue
             type_ = "指数" if kind == "ZS" else "ETF" if "ETF" in kind or "FUND" in kind else "股票"
             a = key == "A" and type_ != "指数"
-            out[code] = Tick(code, f[1].replace(" ", ""), type_, _time(f[30]), price, prev, _num(f, 5),
+            name = re.sub(r"ETF-.+$", "ETF", f[1].replace(" ", ""))     # 美股 ETF 名称带发行商，太长
+            out[code] = Tick(code, name, type_, _time(f[30]), price, prev, _num(f, 5),
                              _num(f, 33) or price, _num(f, 34) or price, _num(f, 6),
                              "us" + f[2] if key == "US" else code,
                              _num(f, 47) if a else 0.0, _num(f, 48) if a else 0.0, a and f[40] == "S",
