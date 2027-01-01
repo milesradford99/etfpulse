@@ -82,6 +82,13 @@ class SurgeTest(unittest.TestCase):
         s = team.surge({"510300": day_data({600: (5, 250e8, 1)})})
         self.assertTrue(team.surge_event(s, 1, 0, self.now)["review"])
 
+    def test_off_hours_or_future_bar_is_review(self):
+        s = team.surge({"510300": day_data({895: (5, 250e8, 1)})})
+        # 午夜 00:00 遇到前一日尾盘线（lag 为大负数）以及收盘后非交易时段，都不应实时提醒
+        self.assertTrue(team.surge_event(s, 1, 0, dt.datetime(2026, 12, 17, 0, 0, 43))["review"])
+        self.assertTrue(team.surge_event(s, 1, 0, dt.datetime(2026, 12, 16, 15, 2, 0))["review"])
+        self.assertTrue(team.surge_event(s, 1, 0, dt.datetime(2026, 12, 16, 10, 0, 0))["review"])
+
 
 class ClockTest(unittest.TestCase):
     """机器在任何时区，交易时段都按北京时间判断。"""
@@ -134,6 +141,14 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(team.surge({"510300": day_data({625: (6, 60e8, 1)})}, live).total, 60e8)
         live.feed({}, t + dt.timedelta(days=1))
         self.assertEqual(live.bars, {})
+
+    def test_stale_day_live_bars_ignored_by_surge(self):
+        live = team.Live()
+        t = dt.datetime(2026, 12, 16, 14, 50, 3)
+        live.feed({"510300": quote(t, 1e9, 4e9)}, t)
+        live.feed({"510300": quote(t + dt.timedelta(seconds=30), 1e9 + 5e6, 4e9 + 200e8, 4.02)}, t + dt.timedelta(seconds=30))
+        self.assertEqual(team.surge({"510300": day_data({})}, live, dt.date(2026, 12, 16)).total, 200e8)
+        self.assertEqual(team.surge({"510300": day_data({})}, live, dt.date(2026, 12, 17)).total, 0.0)
 
     def test_stale_quote_ignored(self):
         live = team.Live()
@@ -288,6 +303,31 @@ class EngineTeamTest(unittest.TestCase):
             self.watch(e, {"510300": quote(self.clock, 1e9 + 2.6e6, 4e9 + 130e8, 4.01)})
         self.assertEqual([(x["kind"], x["level"], x["time"][11:]) for x in self.sent], [("疑似买入", 100, "10:21:02")])
         self.assertIn("截至 10:21", self.sent[0]["detail"])
+
+    def test_midnight_rollover_does_not_replay_previous_day_live_bars(self):
+        e = self.engine()
+        self.shares(e, FakeExchanges(days=DAYS[:-1]))
+        # 12-16 盘中累计放量 130 亿（越过 100 亿档）
+        self.clock = dt.datetime(2026, 12, 16, 14, 50, 2)
+        e.flow.roll(self.clock)
+        e.flow.funds["510300"].data = day_data({})
+        self.watch(e, {"510300": quote(self.clock, 1e9, 4e9)})
+        self.clock += dt.timedelta(seconds=30)
+        self.watch(e, {"510300": quote(self.clock, 1e9 + 3e6, 4e9 + 130e8, 4.02)})
+        self.assertEqual(len(self.sent), 1)
+        # 跨到次日 00:00:43，非交易时段 _minutes 换日并重建基准，不应复用昨日 live.bars 误报
+        self.clock = dt.datetime(2026, 12, 17, 0, 0, 43)
+        with mock.patch.object(e.flow, "load", lambda code, now: day_data({}) if code == "510300" else None):
+            e._minutes(history=True)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(e.live.bars, {})
+        self.assertEqual(e.view()["team"]["total"], 0.0)
+        # 次日盘中首次越过 100 亿仍能正常提醒（未被午夜误报占掉档位）
+        self.clock = dt.datetime(2026, 12, 17, 10, 20, 2)
+        self.watch(e, {"510300": quote(self.clock, 1e9, 4e9)})
+        self.clock += dt.timedelta(seconds=30)
+        self.watch(e, {"510300": quote(self.clock, 1e9 + 3e6, 4e9 + 110e8, 4.02)})
+        self.assertEqual([(x["time"][:10], x["level"]) for x in self.sent], [("2026-12-16", 100), ("2026-12-17", 100)])
 
     def test_outage_notice_once_and_recovery(self):
         f = feishu.Feishu("https://open.feishu.cn/x")
