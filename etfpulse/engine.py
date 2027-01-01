@@ -268,6 +268,7 @@ class Engine:
         with self.lock:
             fresh_day = self.flow.date != now.date()
             self.flow.roll(now)
+            self.live.roll(now.date())
             if fresh_day:
                 self._seed_last_seen(now.date())
         mark = 54010 if s_now >= 54010 else 41410 if s_now >= 41410 else 0
@@ -299,7 +300,7 @@ class Engine:
             sig = flow.detect_minutes(self.flow.ready(), start, s_now // 60)
             events = flow.record(now.date(), self.flow.last_seen, self.flow.start, sig, history, now)
         self._accept(events, "etf")
-        self._team_alarm(now)
+        self._team_alarm(C.now())
 
     def _watch(self) -> None:
         """盘中每 5 秒：用实时累计量更新正在走的 5 分钟线，越档立即提醒。"""
@@ -367,7 +368,8 @@ class Engine:
             if self.reached[0] != today:  # 新的一天或刚重启：从记录里恢复
                 self.reached = (today, max([e["level"] for e in self.events
                                             if e.get("level") and e["time"].startswith(today)], default=0))
-            event = team.surge_event(team.surge(self.flow.ready(), self.live), self._trend(today), self.reached[1], now)
+            event = team.surge_event(team.surge(self.flow.ready(), self.live, now.date()), self._trend(today),
+                                     self.reached[1], now)
             if event is None:
                 return
             self.reached = (today, event["level"])
@@ -529,7 +531,7 @@ class Engine:
                     row["tickTime"] = C.hm(book.last) + ":%02d" % (book.last % 60)
                 etfs.append(row)
             today = now.date().isoformat()
-            s = team.surge(self.flow.ready(), self.live) if self.flow.date == now.date() else team.Surge(0.0, 0.0, 0, {})
+            s = team.surge(self.flow.ready(), self.live, now.date()) if self.flow.date == now.date() else team.Surge(0.0, 0.0, 0, {})
             trend = self._trend(today)
             loading = not self.updated or sum(1 for c in C.INDEX_CODES if c in self.histories) == 0
             return {"now": C.stamp(now), "updated": self.updated, "active": C.active(now),

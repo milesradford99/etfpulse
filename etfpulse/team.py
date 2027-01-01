@@ -50,10 +50,13 @@ class Live:
         self.first: Dict[str, tuple] = {}             # 代码 -> (分钟编号, 起点报价)
         self.bars: Dict[str, Dict[int, flow.Bar]] = {}  # 正式的分钟线抓到之前先用它
 
+    def roll(self, day: dt.date) -> None:
+        if self.date != day:
+            self.date, self.first, self.bars = day, {}, {}
+
     def feed(self, quotes: Dict[str, Quote], now: dt.datetime) -> int:
         """返回这次有多少只 ETF 的报价是实时的。"""
-        if self.date != now.date():
-            self.date, self.first, self.bars = now.date(), {}, {}
+        self.roll(now.date())
         fresh = 0
         for code, q in quotes.items():
             if code not in C.TRACKS or not C.recent(q.time, now):
@@ -63,7 +66,7 @@ class Live:
             if code not in self.first or self.first[code][0] != m:
                 self.first[code] = (m, q)
             a = self.first[code][1]
-            if q.volume > a.volume:
+            if q.volume > a.volume and q.amount > a.amount:
                 self.bars.setdefault(code, {})[m] = flow.Bar(q.volume - a.volume, q.amount - a.amount, a.price, q.price)
         return fresh
 
@@ -75,12 +78,13 @@ class Surge(NamedTuple):
     funds: Dict[str, List[float]]  # 代码 -> [成交额, 带方向的成交额]
 
 
-def surge(funds: Dict[str, flow.DayData], live: Optional[Live] = None) -> Surge:
+def surge(funds: Dict[str, flow.DayData], live: Optional[Live] = None, day: Optional[dt.date] = None) -> Surge:
+    use_live = live is not None and (day is None or live.date == day)
     total = signed = 0.0
     last = 0
     by: Dict[str, List[float]] = {}
     for code, d in funds.items():
-        bars = dict(live.bars.get(code, {})) if live else {}
+        bars = dict(live.bars.get(code, {})) if use_live else {}
         bars.update(d.five)  # 正式的分钟线优先
         for m, bar in bars.items():
             if bar.amount < 3e7 or flow.ratio(bar, d.five_ref, m, 5) < 2.5:
@@ -116,11 +120,13 @@ def surge_event(s: Surge, trend: Optional[float], reached: int, now: dt.datetime
     top = sorted(s.funds.items(), key=lambda x: -x[1][0])[:5]
     lines += ["%s %s　%s%s" % (c, C.name(c), yi(a), "　涨" if g > 0 else "　跌" if g < 0 else "") for c, (a, g) in top]
     lines.append("盘中推断，无法辨认买卖方；以当晚交易所公布的份额为准。")
+    lag = C.sec(now) // 60 - s.last
+    review = (not C.active(now)) or lag < -5 or lag > FRESH_MINUTES
     return {"time": C.stamp(now), "code": "国家队", "level": level, "amount": round(s.total, 2),
             "kind": {1: "疑似买入", -1: "疑似卖出", 0: "大额异动"}[way],
             "side": {1: "买入", -1: "卖出", 0: "方向不明"}[way],
             "detail": "\n".join(lines), "alert": True,
-            "review": C.sec(now) // 60 - s.last > FRESH_MINUTES,
+            "review": review,
             "card": {"fields": [["当天累计放量", yi(s.total)], ["截至（北京时间）", asof], ["放量时价格", price],
                                 ["近 %d 日已确认" % TREND_DAYS, "数据不足" if trend is None else signed_yi(trend)]],
                      "title": "放量最多的 ETF",
